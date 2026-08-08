@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+*.class
+outputs/
+*.gguf
+*.bin
+*.safetensors
+qwen2.5_translator_lora/
+qwen2.5_translator_gguf/
+qwen2.5_translator_gguf_gguf/
+unsloth_compiled_cache/

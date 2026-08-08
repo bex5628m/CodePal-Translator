@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+streamlit
+langchain
+langchain-ollama
+torch
+unsloth
+transformers
+datasets
+trl

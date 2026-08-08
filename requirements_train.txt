@@ -1,0 +1,10 @@
+--extra-index-url https://download.pytorch.org/whl/cu121
+torch
+torchvision
+torchaudio
+xformers
+trl
+peft
+accelerate
+bitsandbytes
+git+https://github.com/unslothai/unsloth.git
