@@ -1,3 +1,50 @@
+# CodePal Dual-SLM Translation Pipeline
+
+## 🏗️ System Architecture
+
+```mermaid
+flowchart TD
+    %% Presentation & API Layer
+    subgraph Layer1 [1. Presentation & Interface Layer]
+        UI[Streamlit Web App<br/>app.py - CodePal UI]
+        API[FastAPI REST Engine<br/>api.py - /process-code]
+        Flow[External Visual Canvas<br/>Google Flow / Webhooks]
+    end
+
+    %% Pipeline Orchestration Layer
+    subgraph Layer2 [2. LangChain Orchestration & Execution]
+        TransAgent[Node 1: Rosetta Translator Agent]
+        ValNode{Validation Node<br/>Python subprocess}
+        Javac[System Java Compiler<br/>javac]
+        ExplainAgent[Node 2: Explainer Agent]
+    end
+
+    %% Inference Layer
+    subgraph Layer3 [3. Local SLM Inference Runtime - Ollama]
+        Model1[rosetta-translator<br/>Fine-Tuned Qwen2.5-Coder 1.5B<br/>QLoRA -> Q4_K_M GGUF]
+        Model2[llama3.2:3b<br/>Llama 3 3B Explainer SLM]
+    end
+
+    %% Data Flow Connections
+    UI -->|Python Code| TransAgent
+    API -->|JSON Payload| TransAgent
+    Flow -->|HTTP POST| API
+
+    TransAgent -->|ChatML Prompt| Model1
+    Model1 -->|Raw Java Code| ValNode
+
+    ValNode -->|Write Temp .java File| Javac
+    Javac -->|Exit Code 0: Pass| ExplainAgent
+    Javac -->|Exit Code 1: Fail| FailReturn[Return Compilation Error]
+
+    ExplainAgent -->|Python + Java Context| Model2
+    Model2 -->|Markdown Explanation| OutputAssembler[Output Aggregator]
+    FailReturn --> OutputAssembler
+
+    OutputAssembler -->|Render Highlights & Badge| UI
+    OutputAssembler -->|JSON Response| API
+```
+
 ## 📊 Model Benchmarks: Before vs. After Fine-Tuning
 
 A critical component of this project was addressing the limitations of Small Language Models (SLMs) in automated multi-agent pipelines. Relying on the base model for Node 1 (Translation) resulted in pipeline breaks due to inconsistent formatting. 
