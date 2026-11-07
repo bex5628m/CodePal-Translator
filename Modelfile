@@ -1,0 +1,26 @@
+# Ollama Modelfile for rosetta-translator (Fine-tuned Qwen2.5-Coder 1.5B Q4_K_M)
+FROM ./qwen2.5_translator_gguf/unsloth.Q4_K_M.gguf
+
+TEMPLATE """{{- if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{- end }}
+<|im_start|>user
+{{ .Prompt }}<|im_end|>
+<|im_start|>assistant
+"""
+
+PARAMETER temperature 0.0
+PARAMETER top_p 0.9
+PARAMETER stop "<|im_start|>"
+PARAMETER stop "<|im_end|>"
+PARAMETER num_ctx 4096
+
+SYSTEM """You are an expert, highly precise code translation engine. Your only purpose is to translate code between Python and Java.
+
+INSTRUCTIONS:
+1. Identify the language of the provided code (either Python or Java).
+2. Translate the code perfectly into the other language (Python to Java, or Java to Python).
+3. Ensure all logic, naming conventions, and edge cases are preserved.
+4. Output ONLY the raw, translated code. 
+5. DO NOT include markdown formatting, backticks, explanations, greetings, or any conversational text. Just the code."""
+

@@ -1,58 +1,82 @@
-from langchain_ollama import ChatOllama
-from langchain_core.output_parsers import StrOutputParser
-from prompts import TRANSLATOR_PROMPT, EXPLAINER_PROMPT
+"""CLI entry point for testing the CodePal Dual-SLM Translation Pipeline."""
+from __future__ import annotations
 
-def main():
-    # 1. Initialize the models using ChatOllama
-    # Translator Model (SLM 1)
-    translator_llm = ChatOllama(model="rosetta-translator")
-    
-    # Explainer Model (SLM 2)
-    explainer_llm = ChatOllama(model="llama3.2:3b")
+import argparse
+import sys
 
-    # 2. Build the Translator Chain
-    # Takes inputs: {"source_code": "...", "target_language": "..."}
-    # Outputs the raw translated code as a string
-    translator_chain = TRANSLATOR_PROMPT | translator_llm | StrOutputParser()
+from codepal_core import CodePalPipeline
 
-    # 3. Build the Explainer Chain (Full Pipeline)
-    # The input dictionary to the pipeline will contain "source_code" and "target_language".
-    # We map "source_code" to "original_code", and pipe the input into the translator_chain 
-    # to generate "translated_code". These are fed into the EXPLAINER_PROMPT.
-    full_chain = (
-        {
-            "original_code": lambda x: x["source_code"],
-            "translated_code": translator_chain
-        }
-        | EXPLAINER_PROMPT
-        | explainer_llm
-        | StrOutputParser()
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Run the CodePal translation pipeline from the command line."
     )
+    parser.add_argument(
+        "--source",
+        choices=["Python", "Java"],
+        default="Python",
+        help="Source language (default: Python).",
+    )
+    parser.add_argument(
+        "--target",
+        choices=["Java", "Python"],
+        default="Java",
+        help="Target language (default: Java).",
+    )
+    parser.add_argument(
+        "--no-explain",
+        action="store_true",
+        help="Skip the Llama 3.2 explanation step.",
+    )
+    args = parser.parse_args()
 
-    # 4. Define a sample input to test the pipeline
-    sample_code = """
-def calculate_factorial(n):
-    if n == 0:
-        return 1
+    if args.source == "Python":
+        sample_code = (
+            "def calculate_factorial(n):\n"
+            "    if n == 0:\n"
+            "        return 1\n"
+            "    else:\n"
+            "        return n * calculate_factorial(n - 1)"
+        )
     else:
-        return n * calculate_factorial(n-1)
-"""
-    target_language = "Java"
+        sample_code = (
+            "public class Solution {\n"
+            "    public static int calculateFactorial(int n) {\n"
+            "        if (n <= 1) return 1;\n"
+            "        return n * calculateFactorial(n - 1);\n"
+            "    }\n"
+            "}"
+        )
 
-    print(f"Translating the following code to {target_language}...\n")
+    print(f"Translating the following code to {args.target}...\n")
     print(sample_code.strip())
     print("\n--- Starting Pipeline... This may take a moment depending on your GPU ---\n")
 
-    inputs = {
-        "source_code": sample_code.strip(),
-        "target_language": target_language
-    }
+    pipeline = CodePalPipeline()
+    try:
+        result = pipeline.run(
+            source_code=sample_code,
+            source_language=args.source,
+            target_language=args.target,
+            include_explanation=not args.no_explain,
+            validate_source=True,
+        )
+    except Exception as exc:
+        print(f"[ERROR] Pipeline execution failed: {exc}", file=sys.stderr)
+        return 1
 
-    # 5. Execute the pipeline
-    final_explanation = full_chain.invoke(inputs)
-    
-    print("--- Final Explanation ---\n")
-    print(final_explanation)
+    print(f"--- Translated {args.target} Code ---\n")
+    print(result.translated_code)
+    print(f"\n--- Validation Status: {'PASSED' if result.validation_passed else 'FAILED'} ---")
+    print(result.validation_message)
+
+    if result.explanation:
+        print("\n--- Final Explanation ---\n")
+        print(result.explanation)
+
+    print(f"\n--- Timing Metrics (ms): {result.metrics_ms} ---")
+    return 0 if result.validation_passed else 1
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

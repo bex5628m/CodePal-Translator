@@ -1,78 +1,238 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-import uvicorn
-import subprocess
-import tempfile
-import os
-import re
-from langchain_ollama import ChatOllama
-from langchain_core.output_parsers import StrOutputParser
-from prompts import TRANSLATOR_PROMPT, EXPLAINER_PROMPT
+"""FastAPI REST Engine for the CodePal Translation Pipeline."""
+from __future__ import annotations
 
-app = FastAPI(title="CodePal API", description="REST API for the CodePal Python to Java translation pipeline")
+import asyncio
+import logging
+import shutil
+from typing import Literal
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator
+
+from codepal_core import CodePalPipeline
+from config import settings
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger("codepal.api")
+
+app = FastAPI(
+    title="CodePal API",
+    version="2.0.0",
+    description="REST API for the CodePal Dual-SLM Python <-> Java translation pipeline",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+pipeline = CodePalPipeline(config=settings)
+
 
 class CodeInput(BaseModel):
-    python_code: str
+    """Backward-compatible request schema for POST /process-code."""
 
-def validate_java_code(java_code):
-    match = re.search(r'public\s+class\s+(\w+)', java_code)
-    class_name = match.group(1) if match else "Main"
-    
-    with tempfile.TemporaryDirectory() as temp_dir:
-        file_path = os.path.join(temp_dir, f"{class_name}.java")
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(java_code)
-            
-        result = subprocess.run(['javac', file_path], capture_output=True, text=True)
-        if result.returncode == 0:
-            return True, "✅ Java Code Compiled Successfully!"
-        else:
-            return False, result.stderr
+    python_code: str = Field(
+        ...,
+        min_length=1,
+        max_length=settings.max_input_chars,
+        description="Source Python code to translate into Java.",
+    )
+    include_explanation: bool = Field(
+        default=True,
+        description="Whether to run the Llama 3.2 explainer model after validation passes.",
+    )
+    validate_source: bool = Field(
+        default=False,
+        description="Whether to pre-validate Python syntax before invoking the translator model.",
+    )
 
-# Initialize models
-translator_llm = ChatOllama(model="rosetta-translator")
-explainer_llm = ChatOllama(model="llama3.2:3b")
+    @field_validator("python_code")
+    @classmethod
+    def check_not_blank(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("python_code cannot be empty or whitespace only.")
+        return value
 
-translator_chain = TRANSLATOR_PROMPT | translator_llm | StrOutputParser()
-explainer_chain = EXPLAINER_PROMPT | explainer_llm | StrOutputParser()
 
-@app.post("/process-code")
-async def process_code(input_data: CodeInput):
-    python_code = input_data.python_code
-    
+class ProcessCodeResponse(BaseModel):
+    """Backward-compatible response schema for POST /process-code."""
+
+    status: Literal["success", "error"]
+    java_code: str
+    validation_passed: bool
+    explanation: str | None = None
+    error_message: str | None = None
+    cache_hit: bool = False
+    metrics_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class TranslateRequest(BaseModel):
+    """Bidirectional translation request schema for POST /translate."""
+
+    source_code: str = Field(
+        ...,
+        min_length=1,
+        max_length=settings.max_input_chars,
+        description="Source code to translate.",
+    )
+    source_language: Literal["Python", "Java"] = Field(
+        default="Python", description="Source programming language."
+    )
+    target_language: Literal["Java", "Python"] = Field(
+        default="Java", description="Target programming language."
+    )
+    include_explanation: bool = Field(
+        default=True,
+        description="Whether to generate a step-by-step explanation when validation passes.",
+    )
+    validate_source: bool = Field(
+        default=True,
+        description="Whether to validate source syntax before calling the LLM.",
+    )
+
+    @field_validator("source_code")
+    @classmethod
+    def check_not_blank(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("source_code cannot be empty or whitespace only.")
+        return value
+
+
+class TranslateResponse(BaseModel):
+    """Response schema for POST /translate."""
+
+    status: Literal["success", "error"]
+    source_language: Literal["Python", "Java"]
+    target_language: Literal["Java", "Python"]
+    translated_code: str
+    validation_passed: bool
+    validation_message: str
+    explanation: str | None = None
+    error_message: str | None = None
+    cache_hit: bool = False
+    fallback_used: bool = False
+    metrics_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class HealthResponse(BaseModel):
+    """Response schema for GET /health."""
+
+    status: str
+    javac_available: bool
+    translator_model: str
+    explainer_model: str
+    cache_enabled: bool
+    max_concurrency: int
+
+
+@app.get("/health", response_model=HealthResponse)
+async def health_check() -> HealthResponse:
+    """Health check endpoint reporting compiler availability and configured models."""
+    javac_path = shutil.which("javac")
+    return HealthResponse(
+        status="ok",
+        javac_available=javac_path is not None,
+        translator_model=settings.translator_model,
+        explainer_model=settings.explainer_model,
+        cache_enabled=settings.enable_cache,
+        max_concurrency=settings.max_concurrent_requests,
+    )
+
+
+@app.post(
+    "/process-code",
+    response_model=ProcessCodeResponse,
+    response_model_exclude_none=True,
+)
+async def process_code(input_data: CodeInput) -> ProcessCodeResponse:
+    """
+    Backward-compatible endpoint for Python-to-Java translation, compilation check,
+    and conditional explanation. Preserves exact original keys (`status`, `java_code`,
+    `validation_passed`, `explanation` / `error_message`).
+    """
     try:
-        # Step 1: Translate
-        java_code = translator_chain.invoke({
-            "source_code": python_code,
-            "target_language": "Java"
-        })
-        
-        # Step 2: Validate
-        is_valid, validation_msg = validate_java_code(java_code)
-        
-        # Step 3: Explain (only if valid)
-        if is_valid:
-            explanation = explainer_chain.invoke({
-                "original_code": python_code,
-                "translated_code": java_code,
-                "target_language": "Java"
-            })
-            return {
-                "status": "success",
-                "java_code": java_code,
-                "validation_passed": True,
-                "explanation": explanation
-            }
-        else:
-            return {
-                "status": "error",
-                "java_code": java_code,
-                "validation_passed": False,
-                "error_message": validation_msg
-            }
-            
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        result = await asyncio.to_thread(
+            pipeline.run,
+            source_code=input_data.python_code,
+            target_language="Java",
+            source_language="Python",
+            include_explanation=input_data.include_explanation,
+            validate_source=input_data.validate_source,
+        )
+    except Exception as exc:
+        logger.error("Translation pipeline execution failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Translation inference service is currently unavailable. Verify that Ollama is running.",
+        ) from exc
+
+    if result.validation_passed:
+        return ProcessCodeResponse(
+            status="success",
+            java_code=result.translated_code,
+            validation_passed=True,
+            explanation=result.explanation or "",
+            cache_hit=result.cache_hit,
+            metrics_ms=result.metrics_ms,
+        )
+    return ProcessCodeResponse(
+        status="error",
+        java_code=result.translated_code,
+        validation_passed=False,
+        error_message=result.error_message or result.validation_message,
+        cache_hit=result.cache_hit,
+        metrics_ms=result.metrics_ms,
+    )
+
+
+@app.post("/translate", response_model=TranslateResponse)
+async def translate_code(request: TranslateRequest) -> TranslateResponse:
+    """Bidirectional translation endpoint supporting both Python -> Java and Java -> Python."""
+    if request.source_language == request.target_language:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="source_language and target_language must be different.",
+        )
+
+    try:
+        result = await asyncio.to_thread(
+            pipeline.run,
+            source_code=request.source_code,
+            target_language=request.target_language,
+            source_language=request.source_language,
+            include_explanation=request.include_explanation,
+            validate_source=request.validate_source,
+        )
+    except Exception as exc:
+        logger.error("Bidirectional translation failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Translation inference service is currently unavailable. Verify that Ollama is running.",
+        ) from exc
+
+    return TranslateResponse(
+        status=result.status,
+        source_language=result.source_language,
+        target_language=result.target_language,
+        translated_code=result.translated_code,
+        validation_passed=result.validation_passed,
+        validation_message=result.validation_message,
+        explanation=result.explanation,
+        error_message=result.error_message,
+        cache_hit=result.cache_hit,
+        fallback_used=result.fallback_used,
+        metrics_ms=result.metrics_ms,
+    )
+
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)

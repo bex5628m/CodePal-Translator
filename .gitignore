@@ -1,6 +1,11 @@
 __pycache__/
 .venv/
+.env
+.pytest_cache/
+.coverage
+htmlcov/
 *.class
+*.exe
 outputs/
 *.gguf
 *.bin

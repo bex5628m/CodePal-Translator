@@ -1,33 +1,95 @@
-import json
-import torch._inductor.config
+"""QLoRA fine-tuning script for CodePal rosetta-translator using Unsloth."""
+from __future__ import annotations
+
+import argparse
+import os
+
+try:
+    import torch._inductor.config  # noqa: F401
+except Exception:
+    pass
+
+# Unsloth MUST be imported before trl, transformers, and peft to apply kernel patches
 from unsloth import FastLanguageModel, get_chat_template, is_bfloat16_supported
 from datasets import load_dataset
-from trl import SFTTrainer
 from transformers import TrainingArguments
+from trl import SFTTrainer
 
-# Configuration
 max_seq_length = 2048
-dtype = None 
-load_in_4bit = True 
+dtype = None
+load_in_4bit = True
 
 
-def main():
-    # 1. Load the model and tokenizer
-    print("Loading base model: unsloth/Qwen2.5-Coder-1.5B (4-bit QLoRA)")
+def build_formatting_func(tokenizer):
+    """Create a top-level-compatible batch formatting function for ChatML messages."""
+
+    def formatting_prompts_func(examples):
+        convos = examples["messages"]
+        texts = [
+            tokenizer.apply_chat_template(
+                convo, tokenize=False, add_generation_prompt=False
+            )
+            for convo in convos
+        ]
+        return {"text": texts}
+
+    return formatting_prompts_func
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Fine-tune Qwen2.5-Coder-1.5B with Unsloth QLoRA.")
+    parser.add_argument(
+        "--dataset",
+        default="translator_train_python_java.jsonl",
+        help=(
+            "Path to the ChatML JSONL training dataset (default: translator_train_python_java.jsonl; "
+            "pass translator_train_python_java_cleaned.jsonl to train on the cleaned dataset)."
+        ),
+    )
+    parser.add_argument(
+        "--base-model",
+        default="unsloth/Qwen2.5-Coder-1.5B",
+        help="Base model identifier.",
+    )
+    parser.add_argument(
+        "--output-lora",
+        default="qwen2.5_translator_lora",
+        help="Directory to save fine-tuned LoRA adapters.",
+    )
+    parser.add_argument("--max-seq-length", type=int, default=max_seq_length)
+    parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--grad-accum", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=2e-4)
+    args = parser.parse_args()
+
+    if not os.path.exists(args.dataset):
+        raise FileNotFoundError(
+            f"Training dataset '{args.dataset}' not found. Run `python prepare_data.py` first "
+            f"or specify a valid --dataset path."
+        )
+
+    print(f"Loading base model: {args.base_model} (4-bit QLoRA)")
     model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name="unsloth/Qwen2.5-Coder-1.5B",
-        max_seq_length=max_seq_length,
+        model_name=args.base_model,
+        max_seq_length=args.max_seq_length,
         dtype=dtype,
         load_in_4bit=load_in_4bit,
     )
 
-    # 2. Set up LoRA adapters
     print("Setting up LoRA adapters...")
     model = FastLanguageModel.get_peft_model(
         model,
         r=16,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
-                        "gate_proj", "up_proj", "down_proj"],
+        target_modules=[
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
         lora_alpha=16,
         lora_dropout=0,
         bias="none",
@@ -37,39 +99,34 @@ def main():
         loftq_config=None,
     )
 
-    # 3. Apply ChatML template
     print("Configuring ChatML format mapping...")
     tokenizer = get_chat_template(
         tokenizer,
         chat_template="chatml",
     )
 
-    def formatting_prompts_func(examples):
-        convos = examples["messages"]
-        texts = [tokenizer.apply_chat_template(convo, tokenize=False, add_generation_prompt=False) for convo in convos]
-        return {"text": texts}
+    print(f"Loading dataset {args.dataset}...")
+    dataset = load_dataset("json", data_files=args.dataset, split="train")
+    dataset = dataset.map(build_formatting_func(tokenizer), batched=True)
 
-    # 4. Load and map dataset
-    print("Loading dataset translator_train_python_java.jsonl...")
-    dataset = load_dataset("json", data_files="translator_train_python_java.jsonl", split="train")
-    dataset = dataset.map(formatting_prompts_func, batched=True)
+    # On Windows, spawn multiprocessing with closures/tokenizers can raise PicklingError
+    num_proc = 1 if os.name == "nt" else 2
 
-    # 5. Configure SFTTrainer
     print("Configuring SFTTrainer...")
     trainer = SFTTrainer(
         model=model,
         tokenizer=tokenizer,
         train_dataset=dataset,
         dataset_text_field="text",
-        max_seq_length=max_seq_length,
-        dataset_num_proc=2,
+        max_seq_length=args.max_seq_length,
+        dataset_num_proc=num_proc,
         packing=False,
         args=TrainingArguments(
-            per_device_train_batch_size=2,
-            gradient_accumulation_steps=4,
+            per_device_train_batch_size=args.batch_size,
+            gradient_accumulation_steps=args.grad_accum,
             warmup_steps=5,
-            num_train_epochs=1,
-            learning_rate=2e-4,
+            num_train_epochs=args.epochs,
+            learning_rate=args.lr,
             fp16=not is_bfloat16_supported(),
             bf16=is_bfloat16_supported(),
             logging_steps=10,
@@ -78,18 +135,19 @@ def main():
             lr_scheduler_type="linear",
             seed=3407,
             output_dir="outputs",
+            dataloader_num_workers=0 if os.name == "nt" else 2,
+            report_to="none",
         ),
     )
 
-    # 6. Train model
     print("Starting training...")
-    trainer_stats = trainer.train()
+    trainer.train()
 
-    # 7. Save model
-    print("Saving fine-tuned model to qwen2.5_translator_lora...")
-    model.save_pretrained("qwen2.5_translator_lora")
-    tokenizer.save_pretrained("qwen2.5_translator_lora")
+    print(f"Saving fine-tuned model to {args.output_lora}...")
+    model.save_pretrained(args.output_lora)
+    tokenizer.save_pretrained(args.output_lora)
     print("Done!")
+
 
 if __name__ == "__main__":
     main()

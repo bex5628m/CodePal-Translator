@@ -1,90 +1,136 @@
 # CodePal Dual-SLM Translation Pipeline
 
-## 🏗️ System Architecture
+CodePal is a local, privacy-preserving code translation and verification platform that translates between **Python** and **Java** using a dual-Small-Language-Model (SLM) pipeline orchestrated with LangChain and Ollama:
+1. **Node 1 (`rosetta-translator`):** A QLoRA fine-tuned `Qwen2.5-Coder-1.5B` (`Q4_K_M` GGUF) model trained to emit raw target code without conversational filler.
+2. **Validation Node:** Performs lexical sanitization, comment-aware top-level Java class extraction, isolated `javac` compilation (for Java targets), and static `ast.parse` verification (for Python targets).
+3. **Node 2 (`llama3.2:3b`):** Generates a structured, beginner-friendly explanation of the syntax and architectural adaptations **only** after target code passes validation.
+
+---
+
+## System Architecture
 
 ```mermaid
 flowchart TD
-    %% Presentation & API Layer
-    subgraph Layer1 [1. Presentation & Interface Layer]
-        UI[Streamlit Web App<br/>app.py - CodePal UI]
-        API[FastAPI REST Engine<br/>api.py - /process-code]
-        Flow[External Visual Canvas<br/>Google Flow / Webhooks]
+    subgraph Layer1 [1. Presentation & API Layer]
+        UI[Streamlit Web App<br/>app.py]
+        API[FastAPI REST Engine<br/>api.py - /health, /process-code, /translate]
+        CLI[CLI & Benchmark Runner<br/>main.py / benchmark.py]
     end
 
-    %% Pipeline Orchestration Layer
-    subgraph Layer2 [2. LangChain Orchestration & Execution]
-        TransAgent[Node 1: Rosetta Translator Agent]
-        ValNode{Validation Node<br/>Python subprocess}
-        Javac[System Java Compiler<br/>javac]
-        ExplainAgent[Node 2: Explainer Agent]
+    subgraph Layer2 [2. Unified Core Pipeline - codepal_core.py]
+        PreCheck[Input Bounds & Optional Source Validator]
+        Cache[Bounded Thread-Safe LRU Cache]
+        Sanitizer[Lexical Code Sanitizer & Class Wrapper]
+        Validator{Target Validator}
+        Javac[Isolated javac Subprocess<br/>-proc:none -J-Xmx128m + Timeout]
+        PyAST[Python AST Validator<br/>ast.parse + compile]
     end
 
-    %% Inference Layer
     subgraph Layer3 [3. Local SLM Inference Runtime - Ollama]
-        Model1[rosetta-translator<br/>Fine-Tuned Qwen2.5-Coder 1.5B<br/>QLoRA -> Q4_K_M GGUF]
-        Model2[llama3.2:3b<br/>Llama 3 3B Explainer SLM]
+        Model1[rosetta-translator<br/>Fine-Tuned Qwen2.5-Coder 1.5B]
+        Model2[llama3.2:3b<br/>Explainer & Fallback SLM]
     end
 
-    %% Data Flow Connections
-    UI -->|Python Code| TransAgent
-    API -->|JSON Payload| TransAgent
-    Flow -->|HTTP POST| API
+    UI --> PreCheck
+    API --> PreCheck
+    CLI --> PreCheck
 
-    TransAgent -->|ChatML Prompt| Model1
-    Model1 -->|Raw Java Code| ValNode
+    PreCheck --> Cache
+    Cache -->|Cache Miss| Model1
+    Model1 --> Sanitizer --> Validator
 
-    ValNode -->|Write Temp .java File| Javac
-    Javac -->|Exit Code 0: Pass| ExplainAgent
-    Javac -->|Exit Code 1: Fail| FailReturn[Return Compilation Error]
+    Validator -->|Target: Java| Javac
+    Validator -->|Target: Python| PyAST
 
-    ExplainAgent -->|Python + Java Context| Model2
-    Model2 -->|Markdown Explanation| OutputAssembler[Output Aggregator]
-    FailReturn --> OutputAssembler
-
-    OutputAssembler -->|Render Highlights & Badge| UI
-    OutputAssembler -->|JSON Response| API
+    Javac -->|Pass & Explain Enabled| Model2
+    PyAST -->|Pass & Explain Enabled| Model2
+    Javac -->|Fail or Explain Disabled| Result[TranslationResult]
+    PyAST -->|Fail or Explain Disabled| Result
+    Model2 --> Result
 ```
 
-## 📊 Model Benchmarks: Before vs. After Fine-Tuning
+---
 
-A critical component of this project was addressing the limitations of Small Language Models (SLMs) in automated multi-agent pipelines. Relying on the base model for Node 1 (Translation) resulted in pipeline breaks due to inconsistent formatting. 
+## Prerequisites
+- **Python:** 3.10 – 3.12
+- **Java Development Kit (JDK 17 or 21):** with `javac` and `java` on your system PATH:
+  ```powershell
+  javac -version
+  java -version
+  ```
+- **Ollama:** installed and running locally (`http://127.0.0.1:11434`).
 
-Fine-tuning the model into `rosetta-translator` using QLoRA strictly enforced the required output structure, ensuring 100% compatibility with the downstream validation and explainer nodes.
+---
 
-### Performance Comparison
+## Installation & Quick Start (Windows PowerShell)
 
-| Feature | Base Model (`qwen2.5-coder:1.5b`) | Fine-Tuned Model (`rosetta-translator`) |
-| :--- | :--- | :--- |
-| **Output Format** | Unpredictable (often included markdown or conversational text). | **Strict ChatML**. Outputs *only* raw, compilable code. |
-| **Conversational Bloat** | High. Frequently outputted "Here is your code:". | **0%**. Completely eliminated conversational filler. |
-| **Code Structure** | Raw functions lacking class encapsulation. | **Production-Ready**. Enforces `public class`, explicit typing, and Javadocs. |
-| **Pipeline Compatibility** | Failed compilation checks; confused downstream agents. | **Seamless**. Code passes `javac` validation and is perfectly parsed by the Explainer SLM. |
+### 1. Create a Virtual Environment & Install Runtime Dependencies
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
 
-### Example Output: Python to Java Translation
+### 2. Configure Ollama Models
+```powershell
+ollama pull llama3.2:3b
 
-**Prompt:** Translate a recursive factorial function from Python to Java.
+# If you have exported qwen2.5_translator_gguf via export_model.py:
+ollama create rosetta-translator -f Modelfile
 
-#### ❌ Base Model Output (Fails Pipeline)
-> Sure! Here is the translated code in Java:
-> ```java
-> int factorial(int n) {
->     if (n == 0) return 1;
->     return n * factorial(n - 1);
-> }
-> ```
-> Let me know if you need anything else!
-*(Note: Fails automated `javac` validation due to missing class definition, and the conversational text breaks the Explainer agent's parsing logic.)*
+# Or, to test immediately using the base Qwen2.5-Coder 1.5B model before fine-tuning:
+ollama pull qwen2.5-coder:1.5b
+$env:CODEPAL_TRANSLATOR_MODEL="qwen2.5-coder:1.5b"
+```
 
-#### ✅ Fine-Tuned Output (Passes Pipeline)
-> ```java
-> /**
->  * Calculates the factorial of a given integer.
->  */
-> public class Solution {
->     public int calculateFactorial(int n) {
->         if (n == 0) return 1;
->         return n * calculateFactorial(n - 1);
->     }
-> }
-> ```
-*(Note: Instantly passes the `subprocess` validation node and feeds perfectly into the Llama 3 Explainer model.)*
+### 3. Run the Streamlit Web Application
+```powershell
+streamlit run app.py
+```
+
+### 4. Run the FastAPI Server
+```powershell
+uvicorn api:app --host 0.0.0.0 --port 8000 --reload
+```
+
+---
+
+## Dataset Cleaning, QLoRA Fine-Tuning & GGUF Export
+
+`prepare_data.py` writes to `translator_train_python_java_cleaned.jsonl` by default and never overwrites your original `translator_train_python_java.jsonl`.
+
+```powershell
+pip install -r requirements_train.txt
+
+# 1. Generate the cleaned dataset (repairs semantic bugs and runs javac + I/O verification)
+python prepare_data.py --verify-javac --include-reverse
+
+# 2. Fine-tune on the cleaned dataset (or omit --dataset to use the original dataset)
+python train.py --dataset translator_train_python_java_cleaned.jsonl --epochs 1
+
+# 3. Export LoRA adapters to Q4_K_M GGUF and update Modelfile
+python export_model.py
+
+# 4. Register the exported GGUF in Ollama
+ollama create rosetta-translator -f Modelfile
+```
+
+---
+
+## Automated Testing & Benchmarking
+
+```powershell
+# Run the automated pytest suite
+pytest tests/test_codepal.py -v
+
+# Run the 12-case benchmark suite
+python benchmark.py --runs 2 --measure-cold-start
+```
+
+---
+
+## Remaining Limitations & Considerations
+
+1. **Unproven Semantics on General `CodeFuseEval` Rows Without Test Vectors:** While `prepare_data.py` executes real Python-vs-Java I/O equivalence tests (`VERIFIED_IO`) for the 5 repaired functions and applies AST, static-heuristic, and `javac` compilation checks (`HEURISTIC_PASSED`) to the remaining `CodeFuseEval` rows, compiling with `javac` does not prove semantic equivalence for arbitrary upstream rows that lack test vectors. Use `python prepare_data.py --only-verified-io` if you want to restrict outputs strictly to rows with executable I/O verification.
+2. **Regex Trailing-Newline Boundary (`$`):** In both Python `re.search('^[a-z]+_[a-z]+$', text)` and Java `Pattern.compile("^[a-z]+_[a-z]+$").matcher(text).find()`, `$` matches before a single trailing `\n` at the end of a string. If strict end-of-buffer matching without trailing newlines is desired, `\Z` (Python) and `\z` (Java) should be used.
+3. **Host-OS Kernel Sharing in `javac`:** Even with `-proc:none`, `-implicit:none`, `-J-Xmx128m`, scrubbed environment variables, and timeouts, `javac` runs as an OS subprocess. Multi-tenant public deployments should run inside a memory- and PID-limited container (`--pids-limit 64 --memory 512m`).

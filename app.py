@@ -1,95 +1,157 @@
-import streamlit as st
-from langchain_ollama import ChatOllama
-from langchain_core.output_parsers import StrOutputParser
-from prompts import TRANSLATOR_PROMPT, EXPLAINER_PROMPT
-import subprocess
-import tempfile
-import os
-import re
+"""Streamlit Web Interface for the CodePal Dual-SLM Translation Pipeline."""
+from __future__ import annotations
 
-# Page configuration
+import shutil
+import streamlit as st
+
+from codepal_core import CodePalPipeline, extract_java_class_name
+from config import settings
+
 st.set_page_config(page_title="CodePal", layout="wide")
 
 st.title("CodePal: Python to Java")
-st.markdown("This application uses a custom fine-tuned Qwen 2.5 1.5B model (`rosetta-translator`) to translate Python code into Java, and Llama 3.2 3B to explain the translation differences.")
+st.markdown(
+    f"This application uses a custom fine-tuned Qwen 2.5 1.5B model (`{settings.translator_model}`) "
+    f"to translate code between Python and Java, and `{settings.explainer_model}` to explain the translation differences."
+)
 
-# Initialize our LangChain models and components
+
 @st.cache_resource
-def get_chains():
-    # Translator Model (SLM 1)
-    translator_llm = ChatOllama(model="rosetta-translator")
-    
-    # Explainer Model (SLM 2)
-    explainer_llm = ChatOllama(model="llama3.2:3b")
+def get_pipeline() -> CodePalPipeline:
+    """Initialize and cache the unified CodePal pipeline across Streamlit reruns."""
+    return CodePalPipeline(config=settings)
 
-    # Chains
-    translator_chain = TRANSLATOR_PROMPT | translator_llm | StrOutputParser()
-    explainer_chain = EXPLAINER_PROMPT | explainer_llm | StrOutputParser()
-    
-    return translator_chain, explainer_chain
 
-translator_chain, explainer_chain = get_chains()
+pipeline = get_pipeline()
 
-def validate_java_code(java_code):
-    match = re.search(r'public\s+class\s+(\w+)', java_code)
-    class_name = match.group(1) if match else "Main"
-    
-    with tempfile.TemporaryDirectory() as temp_dir:
-        file_path = os.path.join(temp_dir, f"{class_name}.java")
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(java_code)
-            
-        result = subprocess.run(['javac', file_path], capture_output=True, text=True)
-        if result.returncode == 0:
-            return True, "✅ Java Code Compiled Successfully!"
-        else:
-            return False, result.stderr
+with st.sidebar:
+    st.header("Pipeline Settings")
+    direction = st.radio(
+        "Translation Direction",
+        options=["Python -> Java", "Java -> Python"],
+        index=0,
+    )
+    include_explanation = st.checkbox(
+        "Generate Step-by-Step Explanation (Llama 3.2)",
+        value=True,
+        help="Disable to skip the second SLM and return validated code immediately.",
+    )
+    validate_source = st.checkbox(
+        "Pre-validate Source Syntax",
+        value=True,
+        help="Validates source syntax (Python AST or Java javac) before calling the translator model.",
+    )
+    if st.button("Clear Translation Cache"):
+        pipeline.cache.clear()
+        st.success("Translation cache cleared.")
 
-# Layout: Two columns for input and output
+    st.divider()
+    st.subheader("Environment Status")
+    javac_ok = shutil.which("javac") is not None
+    if javac_ok:
+        st.success("Java Compiler (`javac`): Ready")
+    else:
+        st.warning("Java Compiler (`javac`): Not found on PATH")
+    st.caption(f"Translator SLM: `{settings.translator_model}`")
+    st.caption(f"Explainer SLM: `{settings.explainer_model}`")
+
+source_lang = "Python" if direction == "Python -> Java" else "Java"
+target_lang = "Java" if direction == "Python -> Java" else "Python"
+target_ext = "java" if target_lang == "Java" else "py"
+
 col1, col2 = st.columns(2)
 
 with col1:
-    st.subheader("Python Input")
-    python_code = st.text_area("Enter Python code here:", height=300, value="", placeholder="Type or paste your Python code here...")
-    translate_button = st.button("Translate & Explain", type="primary")
+    st.subheader(f"{source_lang} Input")
+    default_placeholder = (
+        "Type or paste your Python code here..."
+        if source_lang == "Python"
+        else "Type or paste your Java code here..."
+    )
+    source_code = st.text_area(
+        f"Enter {source_lang} code here:",
+        height=300,
+        value="",
+        placeholder=default_placeholder,
+    )
+    translate_button = st.button(
+        "Translate & Explain" if include_explanation else "Translate & Validate Only",
+        type="primary",
+    )
 
 with col2:
-    st.subheader("Java Output")
-    java_placeholder = st.empty()
+    st.subheader(f"{target_lang} Output")
+    output_placeholder = st.empty()
 
 st.divider()
-
-# Layout: Full width for explanation
 st.subheader("Explanation")
 explanation_placeholder = st.empty()
 
-if translate_button and python_code:
-    # We execute the pipeline sequentially to show spinners in the UI
-    java_code = ""
-    
-    # 1. Translation Step
-    with java_placeholder.container():
-        with st.spinner("Translating to Java... (Running rosetta-translator)"):
-            java_code = translator_chain.invoke({
-                "source_code": python_code,
-                "target_language": "Java"
-            })
-        st.code(java_code, language="java")
-        
-        st.subheader("Compilation Check")
-        with st.spinner("Compiling Java code..."):
-            success, message = validate_java_code(java_code)
-            if success:
-                st.success(message)
+if translate_button:
+    if not source_code or not source_code.strip():
+        st.warning(f"Please enter non-empty {source_lang} code before translating.")
+    else:
+        with st.spinner(
+            f"Translating to {target_lang}... (Running {settings.translator_model}"
+            f"{' + ' + settings.explainer_model if include_explanation else ''})"
+        ):
+            try:
+                result = pipeline.run(
+                    source_code=source_code,
+                    target_language=target_lang,
+                    source_language=source_lang,
+                    include_explanation=include_explanation,
+                    validate_source=validate_source,
+                )
+            except Exception as exc:
+                st.error(
+                    f"Inference error: Unable to reach Ollama at {settings.ollama_base_url}. "
+                    f"Ensure Ollama is running and models are pulled. Details: {exc}"
+                )
+                st.stop()
+
+        with output_placeholder.container():
+            if result.translated_code:
+                st.code(result.translated_code, language=target_lang.lower())
+                if target_lang == "Java":
+                    detected_cls, _ = extract_java_class_name(result.translated_code)
+                    dl_filename = f"{detected_cls or 'Solution'}.java"
+                else:
+                    dl_filename = "solution.py"
+
+                st.download_button(
+                    label=f"Download {dl_filename}",
+                    data=result.translated_code,
+                    file_name=dl_filename,
+                    mime="text/plain",
+                )
+
+            st.subheader("Compilation Check" if target_lang == "Java" else "Syntax Check")
+            if result.validation_passed:
+                badges: list[str] = []
+                if result.cache_hit:
+                    badges.append("Cached")
+                if result.fallback_used:
+                    badges.append("Fallback Model")
+                badge_str = f" ({', '.join(badges)})" if badges else ""
+                st.success(f"{result.validation_message}{badge_str}")
             else:
-                st.error(f"❌ Compilation Error:\n\n{message}")
-        
-    # 2. Explanation Step
-    with explanation_placeholder.container():
-        with st.spinner("Generating explanation... (Running llama3.2:3b)"):
-            explanation = explainer_chain.invoke({
-                "original_code": python_code,
-                "translated_code": java_code,
-                "target_language": "Java"
-            })
-        st.markdown(explanation)
+                st.error(f"Compilation/Validation Error:\n\n{result.error_message}")
+
+            if result.metrics_ms:
+                st.caption(
+                    f"Latency — Translation: {result.metrics_ms.get('translation_ms', 0):.0f} ms | "
+                    f"Validation: {result.metrics_ms.get('validation_ms', 0):.0f} ms | "
+                    f"Explanation: {result.metrics_ms.get('explanation_ms', 0):.0f} ms | "
+                    f"Total: {result.metrics_ms.get('total_ms', 0):.0f} ms"
+                )
+
+        with explanation_placeholder.container():
+            if not result.validation_passed:
+                st.info(
+                    "Explanation skipped because the translated code did not pass syntax/compilation validation."
+                )
+            elif not include_explanation:
+                st.info("Explanation skipped (disabled in sidebar settings).")
+            elif result.explanation:
+                st.markdown(result.explanation)
