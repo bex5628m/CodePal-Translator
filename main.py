@@ -26,9 +26,17 @@ def main() -> int:
     parser.add_argument(
         "--no-explain",
         action="store_true",
-        help="Skip the Llama 3.2 explanation step.",
+        help="Skip the explanation step (equivalent to --explanation-mode none).",
+    )
+    parser.add_argument(
+        "--explanation-mode",
+        choices=["none", "short", "detailed"],
+        default="short",
+        help="Explanation depth mode (default: short for faster turnaround).",
     )
     args = parser.parse_args()
+
+    effective_mode = "none" if args.no_explain else args.explanation_mode
 
     if args.source == "Python":
         sample_code = (
@@ -58,7 +66,8 @@ def main() -> int:
             source_code=sample_code,
             source_language=args.source,
             target_language=args.target,
-            include_explanation=not args.no_explain,
+            include_explanation=effective_mode != "none",
+            explanation_mode=effective_mode,
             validate_source=True,
         )
     except Exception as exc:

@@ -22,12 +22,14 @@ from config import Settings, settings
 from prompts import (
     BIDIRECTIONAL_TRANSLATOR_PROMPT,
     EXPLAINER_PROMPT,
+    SHORT_EXPLAINER_PROMPT,
     TRANSLATOR_PROMPT,
 )
 
 logger = logging.getLogger("codepal.core")
 
 SupportedLanguage = Literal["Java", "Python"]
+ExplanationMode = Literal["none", "short", "detailed"]
 
 _FENCE_PATTERN = re.compile(
     r"^\s*```(?:java|python|py|jav)?\s*\n?(.*?)\n?\s*```\s*$",
@@ -70,6 +72,7 @@ class TranslationResult:
     validation_passed: bool
     validation_message: str
     explanation: str | None = None
+    explanation_mode: ExplanationMode = "detailed"
     error_message: str | None = None
     cache_hit: bool = False
     fallback_used: bool = False
@@ -491,9 +494,10 @@ class _BoundedTranslationCache:
         target_language: str,
         translator_model: str,
         explainer_model: str,
+        explanation_mode: str = "detailed",
     ) -> str:
         payload = (
-            f"v2|t={translator_model}|e={explainer_model}|"
+            f"v3|t={translator_model}|e={explainer_model}|m={explanation_mode}|"
             f"{source_language}->{target_language}|{source_code.strip()}"
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -513,6 +517,7 @@ class _BoundedTranslationCache:
                 validation_passed=cached.validation_passed,
                 validation_message=cached.validation_message,
                 explanation=cached.explanation,
+                explanation_mode=cached.explanation_mode,
                 error_message=cached.error_message,
                 cache_hit=True,
                 fallback_used=cached.fallback_used,
@@ -556,7 +561,8 @@ class CodePalPipeline:
         self._translator_chain_strict: Any = None
         self._translator_chain_bidir: Any = None
         self._fallback_translator_chain: Any = None
-        self._explainer_chain: Any = None
+        self._explainer_chain_detailed: Any = None
+        self._explainer_chain_short: Any = None
 
     def _ensure_chains_initialized(self) -> None:
         if self._custom_translator is not None and self._custom_explainer is not None:
@@ -571,11 +577,18 @@ class CodePalPipeline:
                 num_predict=self.config.max_tokens_translation,
                 keep_alive=self.config.ollama_keep_alive,
             )
-            explainer_llm = ChatOllama(
+            explainer_llm_detailed = ChatOllama(
                 model=self.config.explainer_model,
                 base_url=self.config.ollama_base_url,
                 temperature=self.config.explainer_temperature,
                 num_predict=self.config.max_tokens_explanation,
+                keep_alive=self.config.ollama_keep_alive,
+            )
+            explainer_llm_short = ChatOllama(
+                model=self.config.explainer_model,
+                base_url=self.config.ollama_base_url,
+                temperature=0.0,
+                num_predict=self.config.max_tokens_explanation_short,
                 keep_alive=self.config.ollama_keep_alive,
             )
             fallback_llm = ChatOllama(
@@ -588,7 +601,8 @@ class CodePalPipeline:
             self._translator_chain_strict = TRANSLATOR_PROMPT | translator_llm | StrOutputParser()
             self._translator_chain_bidir = BIDIRECTIONAL_TRANSLATOR_PROMPT | translator_llm | StrOutputParser()
             self._fallback_translator_chain = BIDIRECTIONAL_TRANSLATOR_PROMPT | fallback_llm | StrOutputParser()
-            self._explainer_chain = EXPLAINER_PROMPT | explainer_llm | StrOutputParser()
+            self._explainer_chain_detailed = EXPLAINER_PROMPT | explainer_llm_detailed | StrOutputParser()
+            self._explainer_chain_short = SHORT_EXPLAINER_PROMPT | explainer_llm_short | StrOutputParser()
 
     def _invoke_translator(
         self,
@@ -632,6 +646,7 @@ class CodePalPipeline:
         translated_code: str,
         source_language: SupportedLanguage,
         target_language: SupportedLanguage,
+        mode: ExplanationMode = "detailed",
     ) -> str:
         payload = {
             "original_code": original_code,
@@ -642,7 +657,9 @@ class CodePalPipeline:
         if self._custom_explainer is not None:
             return self._custom_explainer(payload)
         self._ensure_chains_initialized()
-        return self._explainer_chain.invoke(payload)
+        if mode == "short":
+            return self._explainer_chain_short.invoke(payload)
+        return self._explainer_chain_detailed.invoke(payload)
 
     def run(
         self,
@@ -650,6 +667,7 @@ class CodePalPipeline:
         target_language: SupportedLanguage = "Java",
         source_language: SupportedLanguage | None = None,
         include_explanation: bool = True,
+        explanation_mode: ExplanationMode | None = None,
         validate_source: bool = False,
     ) -> TranslationResult:
         t_start = time.perf_counter()
@@ -657,6 +675,12 @@ class CodePalPipeline:
             source_language
             if source_language is not None
             else ("Python" if target_language == "Java" else "Java")
+        )
+
+        effective_mode: ExplanationMode = (
+            explanation_mode
+            if explanation_mode is not None
+            else ("detailed" if include_explanation else "none")
         )
 
         if inferred_source == target_language:
@@ -669,6 +693,7 @@ class CodePalPipeline:
                 translated_code="",
                 validation_passed=False,
                 validation_message=msg,
+                explanation_mode=effective_mode,
                 error_message=msg,
                 metrics_ms={"total_ms": 0.0},
             )
@@ -683,6 +708,7 @@ class CodePalPipeline:
                 translated_code="",
                 validation_passed=False,
                 validation_message="Input code cannot be empty.",
+                explanation_mode=effective_mode,
                 error_message="Input code cannot be empty.",
                 metrics_ms={"total_ms": 0.0},
             )
@@ -697,6 +723,7 @@ class CodePalPipeline:
                 translated_code="",
                 validation_passed=False,
                 validation_message=msg,
+                explanation_mode=effective_mode,
                 error_message=msg,
                 metrics_ms={"total_ms": 0.0},
             )
@@ -720,6 +747,7 @@ class CodePalPipeline:
                     translated_code="",
                     validation_passed=False,
                     validation_message=err_text,
+                    explanation_mode=effective_mode,
                     error_message=err_text,
                     metrics_ms={"total_ms": round((time.perf_counter() - t_start) * 1000, 2)},
                 )
@@ -730,28 +758,38 @@ class CodePalPipeline:
             target_language=target_language,
             translator_model=self.config.translator_model,
             explainer_model=self.config.explainer_model,
+            explanation_mode=effective_mode,
+        )
+
+        base_cache_key = self.cache.make_key(
+            source_code=cleaned_input,
+            source_language=inferred_source,
+            target_language=target_language,
+            translator_model=self.config.translator_model,
+            explainer_model=self.config.explainer_model,
+            explanation_mode="none",
         )
 
         cached_entry = self.cache.get(cache_key) if self.config.enable_cache else None
         if cached_entry is not None:
-            if not include_explanation or cached_entry.explanation is not None:
-                lookup_ms = round((time.perf_counter() - t_start) * 1000, 2)
-                cached_entry.explanation = cached_entry.explanation if include_explanation else None
-                cached_entry.metrics_ms = {
-                    "translation_ms": 0.0,
-                    "validation_ms": 0.0,
-                    "explanation_ms": 0.0,
-                    "total_ms": lookup_ms,
-                }
-                return cached_entry
+            lookup_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            cached_entry.metrics_ms = {
+                "translation_ms": 0.0,
+                "validation_ms": 0.0,
+                "explanation_ms": 0.0,
+                "total_ms": lookup_ms,
+            }
+            return cached_entry
+
+        cached_base = self.cache.get(base_cache_key) if self.config.enable_cache else None
 
         with self._inference_semaphore:
             fallback_used = False
-            if cached_entry is not None and cached_entry.validation_passed:
-                translated_code = cached_entry.translated_code
+            if cached_base is not None and cached_base.validation_passed:
+                translated_code = cached_base.translated_code
                 is_valid = True
-                validation_msg = cached_entry.validation_message
-                fallback_used = cached_entry.fallback_used
+                validation_msg = cached_base.validation_message
+                fallback_used = cached_base.fallback_used
                 translation_ms = 0.0
                 validation_ms = 0.0
             else:
@@ -810,13 +848,14 @@ class CodePalPipeline:
 
             explanation: str | None = None
             explanation_ms = 0.0
-            if is_valid and include_explanation:
+            if is_valid and effective_mode != "none":
                 t_exp_start = time.perf_counter()
                 explanation = self._invoke_explainer(
                     original_code=cleaned_input,
                     translated_code=translated_code,
                     source_language=inferred_source,
                     target_language=target_language,
+                    mode=effective_mode,
                 )
                 explanation_ms = round((time.perf_counter() - t_exp_start) * 1000, 2)
 
@@ -838,6 +877,7 @@ class CodePalPipeline:
                 validation_passed=True,
                 validation_message=validation_msg,
                 explanation=explanation,
+                explanation_mode=effective_mode,
                 error_message=None,
                 cache_hit=False,
                 fallback_used=fallback_used,
@@ -845,6 +885,23 @@ class CodePalPipeline:
             )
             if self.config.enable_cache:
                 self.cache.put(cache_key, result)
+                if effective_mode != "none":
+                    base_res = TranslationResult(
+                        status="success",
+                        source_language=inferred_source,
+                        target_language=target_language,
+                        source_code=cleaned_input,
+                        translated_code=translated_code,
+                        validation_passed=True,
+                        validation_message=validation_msg,
+                        explanation=None,
+                        explanation_mode="none",
+                        error_message=None,
+                        cache_hit=False,
+                        fallback_used=fallback_used,
+                        metrics_ms=dict(metrics),
+                    )
+                    self.cache.put(base_cache_key, base_res)
             return result
 
         return TranslationResult(
@@ -856,6 +913,7 @@ class CodePalPipeline:
             validation_passed=False,
             validation_message=validation_msg,
             explanation=None,
+            explanation_mode=effective_mode,
             error_message=validation_msg,
             cache_hit=False,
             fallback_used=fallback_used,

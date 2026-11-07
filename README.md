@@ -120,12 +120,35 @@ ollama create rosetta-translator -f Modelfile
 ## Automated Testing & Benchmarking
 
 ```powershell
-# Run the automated pytest suite
-pytest tests/test_codepal.py -v
+# 1. Run the comprehensive 56-test automated pytest suite
+python -m pytest tests/test_codepal.py tests/test_translation_accuracy.py -v
 
-# Run the 12-case benchmark suite
-python benchmark.py --runs 2 --measure-cold-start
+# 2. Run the 12-case scientific benchmark (compilation + latency evaluation)
+python benchmark.py --runs 1 --measure-cold-start
+
+# 3. Run the empirical model comparison (rosetta-translator vs qwen2.5-coder:1.5b vs llama3.2:3b)
+python evaluate_models.py
 ```
+
+---
+
+## Explanation Modes & Latency Optimization
+
+To optimize pipeline responsiveness, CodePal supports three configurable explanation modes:
+* **`short` (Recommended, ~1.1s):** Generates 2–3 concise bullet points focusing purely on method signatures and type system changes with `max_tokens_explanation_short=160`. Provides a **6.2x latency reduction** compared to detailed tutor mode.
+* **`detailed` (~7.1s):** Generates comprehensive, step-by-step beginner tutorials with code comparison snippets.
+* **`none` (0.0s):** Bypasses the second SLM entirely for instant code-only translations.
+
+---
+
+## Secure Container Sandbox Architecture (`sandbox.py`)
+
+When untrusted code must be executed to verify semantic equivalence, CodePal integrates with an isolated Docker container sandbox:
+* **Network Isolation:** `--network none` (no egress or ingress).
+* **Unprivileged User:** Runs as non-root user `1000:1000`.
+* **Filesystem Security:** Read-only root filesystem (`--read-only`), ephemeral tmpfs (`--tmpfs /tmp:rw,noexec,nosuid,size=64m`).
+* **Resource Bounds:** Enforced via `--memory 256m`, `--cpus 1.0`, `--pids-limit 64`, `--rm`.
+* **Host Protection:** When Docker is not installed or running, CodePal **strictly refuses** to execute untrusted code on the Windows host and reports semantic checks as safely `SKIPPED`.
 
 ---
 

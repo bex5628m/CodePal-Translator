@@ -109,6 +109,12 @@ class Settings:
     max_tokens_explanation: int = field(
         default_factory=lambda: _get_int("CODEPAL_MAX_TOKENS_EXPLANATION", 768, min_val=64)
     )
+    max_tokens_explanation_short: int = field(
+        default_factory=lambda: _get_int("CODEPAL_MAX_TOKENS_EXPLANATION_SHORT", 160, min_val=32)
+    )
+    default_explanation_mode: str = field(
+        default_factory=lambda: os.getenv("CODEPAL_DEFAULT_EXPLANATION_MODE", "detailed").strip().lower()
+    )
     max_input_chars: int = field(
         default_factory=lambda: _get_int("CODEPAL_MAX_INPUT_CHARS", 15000, min_val=100)
     )

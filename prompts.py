@@ -68,3 +68,20 @@ EXPLAINER_PROMPT = ChatPromptTemplate.from_messages([
         "Please explain the translation from {source_language} to {target_language} step-by-step.",
     ),
 ])
+
+SHORT_EXPLAINER_SYSTEM_PROMPT = (
+    "You are a code translation assistant. Your job is to summarize the core adaptations "
+    "from {source_language} to {target_language} in 2 to 3 concise, bullet-pointed sentences.\n\n"
+    "INSTRUCTIONS:\n"
+    "1. Focus ONLY on direct syntax, type system, and method signature changes.\n"
+    "2. Do not write code blocks, tutorials, or conversational introductions.\n"
+    "3. Keep your output under 100 words."
+)
+
+SHORT_EXPLAINER_PROMPT = ChatPromptTemplate.from_messages([
+    ("system", SHORT_EXPLAINER_SYSTEM_PROMPT),
+    (
+        "human",
+        "Original ({source_language}):\n{original_code}\n\nTranslated ({target_language}):\n{translated_code}\n\nSummarize the adaptation briefly in 2-3 bullet points:",
+    ),
+])

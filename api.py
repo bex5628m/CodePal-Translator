@@ -11,8 +11,9 @@ from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
-from codepal_core import CodePalPipeline
+from codepal_core import CodePalPipeline, ExplanationMode
 from config import settings
+from sandbox import SandboxStatus, inspect_docker_environment
 
 logging.basicConfig(
     level=logging.INFO,
@@ -49,6 +50,10 @@ class CodeInput(BaseModel):
     include_explanation: bool = Field(
         default=True,
         description="Whether to run the Llama 3.2 explainer model after validation passes.",
+    )
+    explanation_mode: Literal["none", "short", "detailed"] = Field(
+        default="detailed",
+        description="Explanation mode: 'none' (fastest), 'short' (2-3 concise bullets), or 'detailed' (full tutor).",
     )
     validate_source: bool = Field(
         default=False,
@@ -94,6 +99,10 @@ class TranslateRequest(BaseModel):
         default=True,
         description="Whether to generate a step-by-step explanation when validation passes.",
     )
+    explanation_mode: Literal["none", "short", "detailed"] = Field(
+        default="detailed",
+        description="Explanation depth: 'none', 'short' (2-3 concise bullets), or 'detailed' (full tutor).",
+    )
     validate_source: bool = Field(
         default=True,
         description="Whether to validate source syntax before calling the LLM.",
@@ -117,6 +126,7 @@ class TranslateResponse(BaseModel):
     validation_passed: bool
     validation_message: str
     explanation: str | None = None
+    explanation_mode: Literal["none", "short", "detailed"] = "detailed"
     error_message: str | None = None
     cache_hit: bool = False
     fallback_used: bool = False
@@ -128,6 +138,8 @@ class HealthResponse(BaseModel):
 
     status: str
     javac_available: bool
+    docker_sandbox_available: bool
+    sandbox_message: str
     translator_model: str
     explainer_model: str
     cache_enabled: bool
@@ -136,11 +148,14 @@ class HealthResponse(BaseModel):
 
 @app.get("/health", response_model=HealthResponse)
 async def health_check() -> HealthResponse:
-    """Health check endpoint reporting compiler availability and configured models."""
+    """Health check endpoint reporting compiler availability, container sandbox status, and configured models."""
     javac_path = shutil.which("javac")
+    sandbox_diag = inspect_docker_environment()
     return HealthResponse(
         status="ok",
         javac_available=javac_path is not None,
+        docker_sandbox_available=sandbox_diag.status == SandboxStatus.AVAILABLE,
+        sandbox_message=sandbox_diag.message,
         translator_model=settings.translator_model,
         explainer_model=settings.explainer_model,
         cache_enabled=settings.enable_cache,
@@ -166,6 +181,7 @@ async def process_code(input_data: CodeInput) -> ProcessCodeResponse:
             target_language="Java",
             source_language="Python",
             include_explanation=input_data.include_explanation,
+            explanation_mode=input_data.explanation_mode,
             validate_source=input_data.validate_source,
         )
     except Exception as exc:
@@ -210,6 +226,7 @@ async def translate_code(request: TranslateRequest) -> TranslateResponse:
             target_language=request.target_language,
             source_language=request.source_language,
             include_explanation=request.include_explanation,
+            explanation_mode=request.explanation_mode,
             validate_source=request.validate_source,
         )
     except Exception as exc:
@@ -227,6 +244,7 @@ async def translate_code(request: TranslateRequest) -> TranslateResponse:
         validation_passed=result.validation_passed,
         validation_message=result.validation_message,
         explanation=result.explanation,
+        explanation_mode=result.explanation_mode,
         error_message=result.error_message,
         cache_hit=result.cache_hit,
         fallback_used=result.fallback_used,
