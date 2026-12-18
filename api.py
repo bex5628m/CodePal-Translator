@@ -4,14 +4,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-from typing import Literal
+from typing import Any, Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
-from codepal_core import CodePalPipeline, ExplanationMode
+from codepal_core import CodePalPipeline
 from config import settings
 from sandbox import SandboxStatus, inspect_docker_environment
 
@@ -77,7 +77,9 @@ class ProcessCodeResponse(BaseModel):
     explanation: str | None = None
     error_message: str | None = None
     cache_hit: bool = False
-    metrics_ms: dict[str, float] = Field(default_factory=dict)
+    fallback_used: bool = False
+    metrics_ms: dict[str, float | None] = Field(default_factory=dict)
+    boundary_warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class TranslateRequest(BaseModel):
@@ -130,7 +132,8 @@ class TranslateResponse(BaseModel):
     error_message: str | None = None
     cache_hit: bool = False
     fallback_used: bool = False
-    metrics_ms: dict[str, float] = Field(default_factory=dict)
+    metrics_ms: dict[str, float | None] = Field(default_factory=dict)
+    boundary_warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):
@@ -198,7 +201,9 @@ async def process_code(input_data: CodeInput) -> ProcessCodeResponse:
             validation_passed=True,
             explanation=result.explanation or "",
             cache_hit=result.cache_hit,
+            fallback_used=result.fallback_used,
             metrics_ms=result.metrics_ms,
+            boundary_warnings=result.boundary_warnings,
         )
     return ProcessCodeResponse(
         status="error",
@@ -206,7 +211,9 @@ async def process_code(input_data: CodeInput) -> ProcessCodeResponse:
         validation_passed=False,
         error_message=result.error_message or result.validation_message,
         cache_hit=result.cache_hit,
+        fallback_used=result.fallback_used,
         metrics_ms=result.metrics_ms,
+        boundary_warnings=result.boundary_warnings,
     )
 
 
@@ -249,8 +256,9 @@ async def translate_code(request: TranslateRequest) -> TranslateResponse:
         cache_hit=result.cache_hit,
         fallback_used=result.fallback_used,
         metrics_ms=result.metrics_ms,
+        boundary_warnings=result.boundary_warnings,
     )
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host=settings.api_host, port=settings.api_port)

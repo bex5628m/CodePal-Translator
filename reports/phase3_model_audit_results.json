@@ -1,0 +1,236 @@
+{
+  "model_comparison": {
+    "rosetta-translator": {
+      "cases_evaluated": 5,
+      "compilation_passed": 3,
+      "compilation_rate_pct": 60.0,
+      "clean_raw_output_rate_pct": 100.0,
+      "avg_latency_ms": 2131.22,
+      "min_latency_ms": 816.73,
+      "max_latency_ms": 6315.48
+    },
+    "qwen2.5-coder:1.5b": {
+      "cases_evaluated": 5,
+      "compilation_passed": 5,
+      "compilation_rate_pct": 100.0,
+      "clean_raw_output_rate_pct": 0.0,
+      "avg_latency_ms": 551.32,
+      "min_latency_ms": 177.3,
+      "max_latency_ms": 1047.98
+    },
+    "llama3.2:3b": {
+      "cases_evaluated": 5,
+      "compilation_passed": 5,
+      "compilation_rate_pct": 100.0,
+      "clean_raw_output_rate_pct": 0.0,
+      "avg_latency_ms": 924.2,
+      "min_latency_ms": 366.46,
+      "max_latency_ms": 1788.17
+    }
+  },
+  "explainer_comparison": {
+    "llama3.2:3b": {
+      "short": {
+        "latency_ms": 1032.77,
+        "word_count": 62,
+        "sample_preview": "* In Python, the `factorial` function returns an `int`, whereas in Java, it returns a `long` to handle larger factorials. * The `factorial` function in Java use"
+      },
+      "detailed": {
+        "latency_ms": 4983.68,
+        "word_count": 335,
+        "sample_preview": "**Summary of the Original Python Code:** The original Python code calculates the factorial of a given integer `n`. The factorial of a number `n` is the product "
+      }
+    },
+    "qwen2.5-coder:1.5b": {
+      "short": {
+        "latency_ms": 575.97,
+        "word_count": 53,
+        "sample_preview": "- Changed function name from `factorial` to `factorial` (Java uses camelCase for method names). - Changed return type from `int` to `long` (Java uses `long` for"
+      },
+      "detailed": {
+        "latency_ms": 4053.69,
+        "word_count": 486,
+        "sample_preview": "Sure! Let's break down the translation of the given Python code to Java step-by-step.  ### 1. Summary of the Original Python Code The original Python code defin"
+      }
+    }
+  },
+  "performance": {
+    "cold_start_ms": 4434.24,
+    "warm_translation_ms": 1851.09,
+    "short_explanation_ms": 1244.93,
+    "detailed_explanation_ms": 6709.08,
+    "cache_hit_ms": 0.03,
+    "compilation_ms": 354.38
+  },
+  "benchmark_100": {
+    "total_cases": 102,
+    "by_category": {
+      "Arithmetic & Floating Point": {
+        "total": 10,
+        "py_syntax_ok": 10,
+        "java_compiled_ok": 10,
+        "boundary_cases": 2
+      },
+      "Strings & Text Processing": {
+        "total": 10,
+        "py_syntax_ok": 10,
+        "java_compiled_ok": 10,
+        "boundary_cases": 0
+      },
+      "Arrays & Slicing": {
+        "total": 10,
+        "py_syntax_ok": 10,
+        "java_compiled_ok": 10,
+        "boundary_cases": 1
+      },
+      "Lists & Dynamic Collections": {
+        "total": 9,
+        "py_syntax_ok": 9,
+        "java_compiled_ok": 9,
+        "boundary_cases": 1
+      },
+      "Dictionaries & HashMaps": {
+        "total": 9,
+        "py_syntax_ok": 9,
+        "java_compiled_ok": 9,
+        "boundary_cases": 1
+      },
+      "Loops & Iteration": {
+        "total": 9,
+        "py_syntax_ok": 9,
+        "java_compiled_ok": 9,
+        "boundary_cases": 1
+      },
+      "Recursion": {
+        "total": 9,
+        "py_syntax_ok": 9,
+        "java_compiled_ok": 9,
+        "boundary_cases": 1
+      },
+      "Functions & Signatures": {
+        "total": 9,
+        "py_syntax_ok": 9,
+        "java_compiled_ok": 8,
+        "boundary_cases": 3
+      },
+      "Classes & Encapsulation": {
+        "total": 9,
+        "py_syntax_ok": 9,
+        "java_compiled_ok": 9,
+        "boundary_cases": 2
+      },
+      "Inheritance & Polymorphism": {
+        "total": 9,
+        "py_syntax_ok": 9,
+        "java_compiled_ok": 8,
+        "boundary_cases": 3
+      },
+      "Exceptions & File Handling": {
+        "total": 9,
+        "py_syntax_ok": 9,
+        "java_compiled_ok": 9,
+        "boundary_cases": 1
+      }
+    },
+    "by_difficulty": {
+      "simple": {
+        "total": 40,
+        "py_syntax_ok": 40,
+        "java_compiled_ok": 40
+      },
+      "intermediate": {
+        "total": 52,
+        "py_syntax_ok": 52,
+        "java_compiled_ok": 52
+      },
+      "complex": {
+        "total": 10,
+        "py_syntax_ok": 10,
+        "java_compiled_ok": 8
+      }
+    },
+    "unsupported_boundaries_count": 16,
+    "unsupported_boundaries": [
+      {
+        "id": "arith_04_int_floor_div_boundary",
+        "category": "Arithmetic & Floating Point",
+        "boundary": "Negative Floor Division: Python // floors to -inf, Java / truncates toward zero; requires Math.floorDiv"
+      },
+      {
+        "id": "arith_08_large_int_overflow_boundary",
+        "category": "Arithmetic & Floating Point",
+        "boundary": "Arbitrary-Precision Integers: Python automatically widens, Java requires java.math.BigInteger"
+      },
+      {
+        "id": "arr_10_negative_indexing_boundary",
+        "category": "Arrays & Slicing",
+        "boundary": "Negative Indexing: Python nums[-2:] valid; Java throws IndexOutOfBoundsException without length calculation"
+      },
+      {
+        "id": "list_08_heterogeneous_list_boundary",
+        "category": "Lists & Dynamic Collections",
+        "boundary": "Dynamic Heterogeneous Lists: Python lists freely mix types; Java requires List<Object>"
+      },
+      {
+        "id": "dict_09_defaultdict_boundary",
+        "category": "Dictionaries & HashMaps",
+        "boundary": "collections.defaultdict: Python auto-creates keys on access; Java requires computeIfAbsent()"
+      },
+      {
+        "id": "loop_09_for_else_boundary",
+        "category": "Loops & Iteration",
+        "boundary": "for...else Loop Construct: Python for-else executes when loop doesn't break; Java requires return after loop or boolean flag"
+      },
+      {
+        "id": "rec_09_ackermann_stack_boundary",
+        "category": "Recursion",
+        "boundary": "Recursion Depth Limit: Python recursion limit defaults to 1000; Java depends on -Xss stack size"
+      },
+      {
+        "id": "func_07_closure_state_boundary",
+        "category": "Functions & Signatures",
+        "boundary": "Mutable Closure Binding: Python supports 'nonlocal'; Java lambdas require effectively-final or mutable container (AtomicInteger)"
+      },
+      {
+        "id": "func_08_keyword_only_args_boundary",
+        "category": "Functions & Signatures",
+        "boundary": "Keyword-Only Arguments: Python enforces keyword-only passing; Java only supports positional parameters or builder pattern"
+      },
+      {
+        "id": "func_09_dynamic_monkey_patching_boundary",
+        "category": "Functions & Signatures",
+        "boundary": "Dynamic Monkey-Patching: Modifying class method tables at runtime is not supported in statically compiled Java"
+      },
+      {
+        "id": "cls_07_equals_hashcode_boundary",
+        "category": "Classes & Encapsulation",
+        "boundary": "Object Value Equality: Python == invokes __eq__; Java == checks pointer reference identity, requiring .equals()"
+      },
+      {
+        "id": "cls_09_operator_overloading_boundary",
+        "category": "Classes & Encapsulation",
+        "boundary": "Operator Overloading: Python allows + via __add__; Java does not allow custom operator overloading, requiring .add()"
+      },
+      {
+        "id": "inh_07_multiple_inheritance_boundary",
+        "category": "Inheritance & Polymorphism",
+        "boundary": "Multiple Class Inheritance: Python allows class C(A, B); Java enforces single class inheritance (requires interfaces)"
+      },
+      {
+        "id": "inh_08_diamond_problem_boundary",
+        "category": "Inheritance & Polymorphism",
+        "boundary": "Diamond Multiple Inheritance: Python resolves via C3 MRO; Java compilation fails on ambiguity unless overridden explicitly"
+      },
+      {
+        "id": "inh_09_mixin_pattern_boundary",
+        "category": "Inheritance & Polymorphism",
+        "boundary": "Dynamic Mixins with __dict__: Python serializes arbitrary instance dicts; Java requires reflection or ObjectMapper"
+      },
+      {
+        "id": "exc_09_checked_exception_boundary",
+        "category": "Exceptions & File Handling",
+        "boundary": "Checked Exceptions: Java requires 'throws Exception' in signature or try-catch; Python has no checked exceptions"
+      }
+    ]
+  }
+}

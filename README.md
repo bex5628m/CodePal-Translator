@@ -51,6 +51,59 @@ flowchart TD
 
 ---
 
+## Project Directory Structure
+
+```text
+mini pro/
+├── app.py                             # Streamlit interactive web frontend
+├── api.py                             # FastAPI REST API (/health, /process-code, /translate)
+├── codepal_core.py                    # Unified dual-SLM pipeline, validation & caching engine
+├── config.py                          # Centralized immutable application settings
+├── prompts.py                         # System & human prompt templates
+├── sandbox.py                         # Docker container sandbox & security verification
+├── main.py                            # Interactive CLI pipeline test entry point
+├── Modelfile                          # Ollama manifest for rosetta-translator
+├── requirements.txt                   # Production runtime dependencies
+├── requirements_train.txt             # Training dependencies (PyTorch, Unsloth, TRL, PEFT)
+├── README.md                          # Platform documentation & verification matrix
+├── .env.example                       # Environment configuration template
+├── .gitignore                         # Git exclusion rules
+│
+├── datasets/                          # Cleaned, sample, and baseline datasets
+│   ├── translator_train_python_java.jsonl  # Canonical baseline dataset (SHA256 verified)
+│   ├── translator_train_sample.jsonl       # 5-row toy demo dataset
+│   └── translator_train_csharp_java.jsonl  # 10,300-row multi-lingual reference dataset
+│
+├── scripts/                           # Training, export, benchmark & evaluation runners
+│   ├── prepare_data.py                # Dataset cleaner & 4-tier semantic validator
+│   ├── train.py                       # Unsloth QLoRA fine-tuning runner
+│   ├── export_model.py                # LoRA adapter to Q4_K_M GGUF quantization
+│   ├── benchmark.py                   # 12-case scientific benchmark runner
+│   ├── evaluate_models.py             # 3-way translation model comparison
+│   ├── evaluate_translation_models.py # Comprehensive empirical audit suite
+│   ├── run_phase3_1_evaluation.py     # Bidirectional pipeline evaluation runner
+│   └── run_phase5_evaluation.py       # Phase 5 bidirectional benchmark evaluation runner
+│
+├── reports/                           # Empirical evaluation outputs & metrics
+│   ├── phase3_model_audit_results.json     # Phase 3 model evaluation metrics
+│   ├── phase3_1_evaluation_report.json    # Phase 3.1 bidirectional verification report
+│   └── phase5_benchmark_evaluation.json   # Phase 5 bidirectional benchmark evaluation report
+│
+├── sandbox/                           # Container virtualization security
+│   └── Dockerfile                     # Unprivileged non-root OCI sandbox image
+│
+└── tests/                             # Automated test suite (68 collected & passing tests)
+    ├── conftest.py                    # Pytest environment & path configuration
+    ├── test_codepal.py                # Core unit, repair, cache, and API tests (17 tests)
+    ├── test_translation_accuracy.py   # Accuracy, boundaries & regression tests (43 tests)
+    ├── test_phase5_ui_metrics.py      # Phase 5 metrics, cache telemetry & UI contract tests (8 tests)
+    └── data/
+        ├── comprehensive_dataset.py   # Category reference implementations & boundaries
+        └── benchmark_cases.py         # 102 comprehensive benchmark cases
+```
+
+---
+
 ## Prerequisites
 - **Python:** 3.10 – 3.12
 - **Java Development Kit (JDK 17 or 21):** with `javac` and `java` on your system PATH:
@@ -90,26 +143,26 @@ streamlit run app.py
 
 ### 4. Run the FastAPI Server
 ```powershell
-uvicorn api:app --host 0.0.0.0 --port 8000 --reload
+uvicorn api:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ---
 
 ## Dataset Cleaning, QLoRA Fine-Tuning & GGUF Export
 
-`prepare_data.py` writes to `translator_train_python_java_cleaned.jsonl` by default and never overwrites your original `translator_train_python_java.jsonl`.
+`scripts/prepare_data.py` writes to `translator_train_python_java_cleaned.jsonl` by default and never overwrites your original `datasets/translator_train_python_java.jsonl`.
 
 ```powershell
 pip install -r requirements_train.txt
 
 # 1. Generate the cleaned dataset (repairs semantic bugs and runs javac + I/O verification)
-python prepare_data.py --verify-javac --include-reverse
+python scripts/prepare_data.py --verify-javac --include-reverse
 
-# 2. Fine-tune on the cleaned dataset (or omit --dataset to use the original dataset)
-python train.py --dataset translator_train_python_java_cleaned.jsonl --epochs 1
+# 2. Fine-tune on the cleaned dataset (or omit --dataset to use canonical dataset)
+python scripts/train.py --dataset translator_train_python_java_cleaned.jsonl --epochs 1
 
-# 3. Export LoRA adapters to Q4_K_M GGUF and update Modelfile
-python export_model.py
+# 3. Export LoRA adapters to Q4_K_M GGUF and sync Modelfile
+python scripts/export_model.py
 
 # 4. Register the exported GGUF in Ollama
 ollama create rosetta-translator -f Modelfile
@@ -120,15 +173,65 @@ ollama create rosetta-translator -f Modelfile
 ## Automated Testing & Benchmarking
 
 ```powershell
-# 1. Run the comprehensive 56-test automated pytest suite
-python -m pytest tests/test_codepal.py tests/test_translation_accuracy.py -v
+# 1. Run the comprehensive 68-test automated pytest suite
+python -m pytest tests/ -v
 
 # 2. Run the 12-case scientific benchmark (compilation + latency evaluation)
-python benchmark.py --runs 1 --measure-cold-start
+python scripts/benchmark.py --runs 1 --measure-cold-start
 
-# 3. Run the empirical model comparison (rosetta-translator vs qwen2.5-coder:1.5b vs llama3.2:3b)
-python evaluate_models.py
+# 3. Run the empirical 3-way model comparison (rosetta-translator vs qwen2.5-coder:1.5b vs llama3.2:3b)
+python scripts/evaluate_models.py
+
+# 4. Run the comprehensive Phase 3 audit suite
+python scripts/evaluate_translation_models.py
+
+# 5. Run the Phase 3.1 bidirectional evaluation runner
+python scripts/run_phase3_1_evaluation.py
+
+# 6. Run the Phase 5 bidirectional benchmark evaluation runner
+python scripts/run_phase5_evaluation.py
 ```
+
+---
+
+## Language Boundary Pre-Flight Static Analysis
+
+CodePal inspects source code prior to LLM translation to detect language-specific constructs that do not have a 1:1 syntactic equivalent. Warnings are classified into two explicit tiers:
+
+1. **`UNSUPPORTED` (Requires Architectural Refactoring):**
+   - **Multiple Inheritance:** Python classes inheriting from multiple base classes (`class C(A, B)`). Java classes support single implementation inheritance only (must be refactored to interfaces or composition).
+   - **Dynamic Attribute Injection & Monkey-Patching:** `setattr()`, `delattr()`, or direct `__dict__` manipulation. Java static typing forbids arbitrary runtime field injection without bytecode manipulation.
+   - **Dynamic Code Execution:** `eval()` or `exec()`.
+
+2. **`ALTERNATIVE_AVAILABLE` (Adaptable with Semantic Divergence):**
+   - **Negative Floor Division (`//`):** Python floors toward negative infinity (`-7 // 2 == -4`), whereas Java integer division truncates toward zero (`-7 / 2 == -3`). CodePal suggests `Math.floorDiv(a, b)`.
+   - **Negative Indexing / Slicing:** Python `arr[-1]` or `s[1:4]`. Recommends `arr[arr.length - 1]` or `.substring()`.
+   - **For-Else Loop Construct:** Python's loop `else:` clause executed when no `break` occurs. Recommends a boolean flag in Java.
+   - **`collections.defaultdict`:** Python auto-initializing dictionary. Recommends Java `Map.computeIfAbsent()`.
+   - **Checked Exceptions:** Java methods declaring `throws Exception`. Recommends Python `try/except` without signature declarations.
+
+---
+
+## Production Readiness & Verification Matrix
+
+To ensure absolute transparency, CodePal classifies its platform capabilities into three verified operational tiers:
+
+| Component | Status | Verification Method | Notes |
+| :--- | :--- | :--- | :--- |
+| **Dual-SLM Translation Pipeline** | **Verified** | Automated regression & fallback tests | Primary `rosetta-translator` with automatic fallback to `llama3.2:3b` on failure |
+| **Java Class Extraction & Normalization** | **Verified** | Unit tests + AST parsing | Strips docstrings, demotes duplicate public classes, wraps bare methods in `class Solution` |
+| **Incomplete Output Detection** | **Verified** | Regression tests & live SLM benchmarks | Detects unclosed `/*` comments, unmatched braces, and truncated tokens; triggers immediate fallback |
+| **Isolated `javac` Subprocess** | **Verified** | JDK subprocess checks | Runs with `-proc:none -implicit:none -J-Xmx128m` under memory and timeout bounds |
+| **Python AST & Bytecode Validation** | **Verified** | `ast.parse()` + `compile()` | Verifies syntax and bytecode compilation without executing untrusted code |
+| **Pre-Flight Boundary Analysis** | **Verified** | AST visitor unit tests | Flags `UNSUPPORTED` vs `ALTERNATIVE_AVAILABLE` in CLI, FastAPI, and Streamlit UI |
+| **Thread-Safe Bounded LRU Cache** | **Verified** | Concurrency & partial-hit tests | Model-isolated cache keys; upgrades partial code-only entries to explained entries |
+| **FastAPI REST Service** | **Verified** | `TestClient` API tests | Endpoints `/health`, `/process-code`, `/translate` with 15k-char limits and error redaction |
+| **5 Curated Upstream Repairs** | **Verified** | Executable I/O test vectors | `verify_pair_io_equivalence()` tests across multiple boundary input/output vectors |
+| **Configurable Explanation Modes** | **Verified** | Latency & token limit tests | `none` (0.0s), `short` (~1.1s), and `detailed` (~7.1s) |
+| **Complex SLM Translation Semantics** | **Partially Verified** | Compiler validation (`javac`) | Code compiles cleanly, but runtime equivalence on arbitrary LLM output is not proven without test suites |
+| **Prompt Docstring Suppression** | **Partially Verified** | Empirical 22-item evaluation | Suppresses docstring enumeration loops; SLM stochastic variation remains |
+| **Container Sandbox Isolation** | **Unverified / Disabled** | Static configuration checks | Docker OCI configs defined (`--network none`, `--read-only`, non-root), but **execution is strictly disabled** because Docker daemon is not installed on this host |
+| **Uncurated Upstream CodeFuseEval Rows** | **Partially Verified** | `HEURISTIC_PASSED` tier | 79 rows pass AST + `javac` compilation, but lack test vectors for mathematical proof |
 
 ---
 

@@ -158,3 +158,163 @@ def test_explanation_modes_in_pipeline() -> None:
         assert res_short.explanation_mode == "short"
         assert explainer_called is True
 
+
+# ---------------------------------------------------------------------------
+# 5. Incomplete Output Detection & Truncation Regression Tests
+# ---------------------------------------------------------------------------
+def test_incomplete_output_detection_detects_unclosed_comments_and_braces() -> None:
+    from codepal_core import detect_incomplete_output
+
+    # 1. Truncated block comment (the exact Fibonacci hallucination failure mode)
+    truncated_comment = "public class Solution {\n /**\n fib(1)=0, fib(2)=1, fib(3)="
+    is_inc, reason = detect_incomplete_output(truncated_comment, "Java")
+    assert is_inc is True
+    assert "Unclosed block comment" in reason
+
+    # 2. Unclosed curly braces
+    unclosed_brace = "public class Solution { public static int run() { return 1; "
+    is_inc2, reason2 = detect_incomplete_output(unclosed_brace, "Java")
+    assert is_inc2 is True
+    assert "Unclosed curly braces" in reason2
+
+    # 3. Abrupt termination on operator
+    abrupt_token = "int x = "
+    is_inc3, reason3 = detect_incomplete_output(abrupt_token, "Java")
+    assert is_inc3 is True
+    assert "incomplete token" in reason3
+
+    # 4. Clean complete class
+    complete_code = "public class Solution { public static int run() { return 1; } }"
+    is_inc4, _ = detect_incomplete_output(complete_code, "Java")
+    assert is_inc4 is False
+
+
+def test_fibonacci_truncation_triggers_controlled_fallback_recovery() -> None:
+    """
+    Regression test for the Fibonacci hallucination/truncation issue:
+    Verifies that when the primary translator runs out of tokens inside a docstring,
+    the pipeline detects the incomplete output and invokes the fallback translator.
+    """
+    hallucinated_fib_output = (
+        "import java.util.*;\n"
+        "class Solution {\n"
+        "    /**\n"
+        "    Write a function to return the nth Fibonacci number.\n"
+        "    fib(1) = 0, fib(2) = 1, fib(3) = 1, fib(4) = 2, fib(5) = 3, fib(6) = 5,\n"
+        "    fib(7) = 8, fib(8) = 13, fib(9) = 21, fib(10) = 34, fib(11) = 55, fib(12) = "
+    )
+
+    clean_fallback_output = (
+        "public class Solution {\n"
+        "    public static int fib(int n) {\n"
+        "        if (n <= 1) return n;\n"
+        "        return fib(n - 1) + fib(n - 2);\n"
+        "    }\n"
+        "}"
+    )
+
+    fallback_called = False
+
+    def primary_translator(_: dict) -> str:
+        return hallucinated_fib_output
+
+    def fallback_translator(_: dict) -> str:
+        nonlocal fallback_called
+        fallback_called = True
+        return clean_fallback_output
+
+    pipe = CodePalPipeline(
+        translator_invoke=primary_translator,
+        fallback_translator_invoke=fallback_translator,
+        explainer_invoke=lambda _: "Fibonacci recursive breakdown.",
+    )
+
+    res = pipe.run(
+        "def fib(n: int) -> int:\n    return n if n <= 1 else fib(n - 1) + fib(n - 2)",
+        source_language="Python",
+        target_language="Java",
+        explanation_mode="none",
+        validate_source=True,
+    )
+
+    assert res.status == "success"
+    assert res.validation_passed is True
+    assert res.fallback_used is True
+    assert fallback_called is True
+    assert "fib(int n)" in res.translated_code
+
+
+# ---------------------------------------------------------------------------
+# 6. Language Boundary Pre-Flight Warning Tests
+# ---------------------------------------------------------------------------
+def test_language_boundary_preflight_analysis_detects_unsupported_and_alternative() -> None:
+    from codepal_core import analyze_language_boundaries
+
+    py_multi_inheritance = "class MyService(BaseService, LoggableService):\n    pass"
+    warnings = analyze_language_boundaries(py_multi_inheritance, "Python", "Java")
+    assert len(warnings) == 1
+    assert warnings[0].feature == "Multiple Inheritance"
+    assert warnings[0].classification == "UNSUPPORTED"
+
+    py_dynamic_injection = "def patch(obj):\n    setattr(obj, 'flag', True)\n    eval('2 + 2')"
+    warnings_dyn = analyze_language_boundaries(py_dynamic_injection, "Python", "Java")
+    features = {w.feature for w in warnings_dyn}
+    assert "Dynamic Attribute Injection" in features
+    assert "Dynamic Code Execution" in features
+    assert all(w.classification == "UNSUPPORTED" for w in warnings_dyn)
+
+    py_adaptable = (
+        "from collections import defaultdict\n"
+        "def calc(a, b, nums):\n"
+        "    d = defaultdict(list)\n"
+        "    div = a // b\n"
+        "    last = nums[-1]\n"
+        "    for x in nums:\n"
+        "        if x == 42: break\n"
+        "    else:\n"
+        "        pass\n"
+        "    return div"
+    )
+    warnings_adaptable = analyze_language_boundaries(py_adaptable, "Python", "Java")
+    features_adapt = {w.feature for w in warnings_adaptable}
+    assert "Negative Floor Division" in features_adapt
+    assert "Negative Indexing" in features_adapt
+    assert "For-Else Loop Construct" in features_adapt
+    assert "collections.defaultdict" in features_adapt
+    assert all(w.classification == "ALTERNATIVE_AVAILABLE" for w in warnings_adaptable)
+
+    java_throws = "public class Solution { public static void read() throws java.io.IOException {} }"
+    warnings_java = analyze_language_boundaries(java_throws, "Java", "Python")
+    assert len(warnings_java) == 1
+    assert warnings_java[0].feature == "Checked Exceptions"
+    assert warnings_java[0].classification == "ALTERNATIVE_AVAILABLE"
+
+
+def test_api_boundary_warnings_returned_in_response() -> None:
+    from fastapi.testclient import TestClient
+    from unittest.mock import patch
+    import api
+
+    client = TestClient(api.app)
+    with patch.object(
+        api.pipeline,
+        "_custom_translator",
+        return_value="public class Solution { public static int divide(int a, int b) { return a / b; } }",
+    ), patch("codepal_core.validate_java_code", return_value=(True, "Compiled")):
+        api.pipeline.cache.clear()
+        resp = client.post(
+            "/translate",
+            json={
+                "source_code": "def divide(a, b):\n    return a // b",
+                "source_language": "Python",
+                "target_language": "Java",
+                "include_explanation": False,
+                "validate_source": True,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "boundary_warnings" in data
+        warnings = data["boundary_warnings"]
+        assert any(w["feature"] == "Negative Floor Division" for w in warnings)
+

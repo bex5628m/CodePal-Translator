@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+from pathlib import Path
+
+# Ensure project root is on sys.path for direct script execution
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 try:
     import torch._inductor.config  # noqa: F401
 except Exception:
     pass
-
-# Unsloth MUST be imported before trl, transformers, and peft to apply kernel patches
-from unsloth import FastLanguageModel, get_chat_template, is_bfloat16_supported
-from datasets import load_dataset
-from transformers import TrainingArguments
-from trl import SFTTrainer
 
 max_seq_length = 2048
 dtype = None
@@ -63,11 +64,27 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=2e-4)
     args = parser.parse_args()
 
-    if not os.path.exists(args.dataset):
-        raise FileNotFoundError(
-            f"Training dataset '{args.dataset}' not found. Run `python prepare_data.py` first "
-            f"or specify a valid --dataset path."
-        )
+    dataset_path = args.dataset
+    if not os.path.exists(dataset_path):
+        candidate = os.path.join(str(_PROJECT_ROOT), "datasets", os.path.basename(args.dataset))
+        if os.path.exists(candidate):
+            dataset_path = candidate
+        else:
+            raise FileNotFoundError(
+                f"Training dataset '{args.dataset}' not found. Run `python scripts/prepare_data.py` first "
+                f"or specify a valid --dataset path."
+            )
+
+    try:
+        from unsloth import FastLanguageModel, get_chat_template, is_bfloat16_supported
+        from datasets import load_dataset
+        from transformers import TrainingArguments
+        from trl import SFTTrainer
+    except ImportError as err:
+        raise ImportError(
+            "Unsloth, TRL, and PEFT are required for training. Please install training dependencies first:\n"
+            "    pip install -r requirements_train.txt"
+        ) from err
 
     print(f"Loading base model: {args.base_model} (4-bit QLoRA)")
     model, tokenizer = FastLanguageModel.from_pretrained(
@@ -105,8 +122,8 @@ def main() -> None:
         chat_template="chatml",
     )
 
-    print(f"Loading dataset {args.dataset}...")
-    dataset = load_dataset("json", data_files=args.dataset, split="train")
+    print(f"Loading dataset {dataset_path}...")
+    dataset = load_dataset("json", data_files=dataset_path, split="train")
     dataset = dataset.map(build_formatting_func(tokenizer), batched=True)
 
     # On Windows, spawn multiprocessing with closures/tokenizers can raise PicklingError

@@ -1,5 +1,5 @@
 # Ollama Modelfile for rosetta-translator (Fine-tuned Qwen2.5-Coder 1.5B Q4_K_M)
-FROM ./qwen2.5_translator_gguf/unsloth.Q4_K_M.gguf
+FROM ./qwen2.5_translator_gguf_gguf/qwen2.5-coder-1.5b.Q4_K_M.gguf
 
 TEMPLATE """{{- if .System }}<|im_start|>system
 {{ .System }}<|im_end|>

@@ -31,9 +31,10 @@ BIDIRECTIONAL_TRANSLATOR_PROMPT = ChatPromptTemplate.from_messages([
         "INSTRUCTIONS:\n"
         "1. Translate the {source_language} code accurately into idiomatic {target_language}.\n"
         "2. Preserve all logic, return types, edge cases, and algorithmic behavior.\n"
-        "3. If {target_language} is Java, wrap methods in a compilable `public class` and include required `import java.util.*;` statements.\n"
+        "3. If {target_language} is Java, wrap methods in a compilable `public class Solution` (or match source class name), "
+        "include required standard imports (e.g., `import java.util.*;`), and use `Math.floorDiv` for integer floor division where negative operands may occur.\n"
         "4. If {target_language} is Python, output valid, properly indented Python 3 code without Java class boilerplate when translating standalone functions.\n"
-        "5. Output ONLY the raw {target_language} code without markdown backticks or explanations.",
+        "5. Output ONLY the raw {target_language} code. DO NOT include markdown code fences (no ```), backticks, translation notes, or conversational text.",
     ),
     (
         "human",

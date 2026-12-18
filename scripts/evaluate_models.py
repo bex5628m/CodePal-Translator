@@ -6,9 +6,17 @@ Generates empirical comparison metrics without modifying production configuratio
 from __future__ import annotations
 
 import json
+import os
 import statistics
+import sys
 import time
+from pathlib import Path
 from typing import Any
+
+# Ensure project root is on sys.path for direct script execution
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_ollama import ChatOllama

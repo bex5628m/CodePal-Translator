@@ -23,7 +23,13 @@ import subprocess
 import sys
 import tempfile
 import warnings
+from pathlib import Path
 from typing import Any, Literal
+
+# Ensure project root is on sys.path for direct script execution
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 from datasets import load_dataset
 
@@ -236,7 +242,11 @@ def protect_dataset_paths(
     abs_out = os.path.abspath(output_path)
     abs_orig = os.path.abspath(protected_original)
 
-    if abs_out == abs_orig:
+    if (
+        abs_out == abs_orig
+        or os.path.basename(abs_out) == os.path.basename(abs_orig)
+        or abs_out == os.path.abspath(os.path.join(str(_PROJECT_ROOT), "datasets", protected_original))
+    ):
         raise ValueError(
             f"Refusing to overwrite the protected original dataset '{protected_original}'. "
             f"Use '{DEFAULT_CLEANED_OUTPUT}' or another output filename."

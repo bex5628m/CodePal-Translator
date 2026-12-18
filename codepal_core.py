@@ -61,6 +61,26 @@ class JavaTypeDeclaration:
 
 
 @dataclass
+class LanguageBoundaryWarning:
+    """Pre-flight warning for constructs exhibiting cross-language semantic divergence or incompatibility."""
+
+    feature: str
+    classification: Literal["UNSUPPORTED", "ALTERNATIVE_AVAILABLE"]
+    message: str
+    detail: str
+    line_number: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "feature": self.feature,
+            "classification": self.classification,
+            "message": self.message,
+            "detail": self.detail,
+            "line_number": self.line_number,
+        }
+
+
+@dataclass
 class TranslationResult:
     """Standardized result object returned by the CodePal pipeline."""
 
@@ -76,13 +96,14 @@ class TranslationResult:
     error_message: str | None = None
     cache_hit: bool = False
     fallback_used: bool = False
-    metrics_ms: dict[str, float] = field(default_factory=dict)
+    metrics_ms: dict[str, float | None] = field(default_factory=dict)
+    boundary_warnings: list[dict[str, Any]] = field(default_factory=list)
 
 
 def sanitize_code_output(raw_output: str) -> str:
     """
-    Strip accidental Markdown code fences or conversational wrapper text
-    while preserving raw code outputs.
+    Strip accidental Markdown code fences, conversational wrapper text,
+    or trailing conversational notes while preserving raw code outputs.
     """
     if not raw_output:
         return ""
@@ -95,6 +116,21 @@ def sanitize_code_output(raw_output: str) -> str:
     block_match = _INLINE_FENCE_BLOCK.search(cleaned)
     if block_match:
         return block_match.group(1).strip()
+
+    # Strip conversational lead-in lines (e.g., "Here is the translated Python code:" or "Sure, here is...")
+    lines = cleaned.splitlines()
+    if lines:
+        lower_first = lines[0].strip().lower().rstrip(":")
+        if any(lower_first.startswith(p) for p in (
+            "here is the", "here's the", "below is the", "translated code", "sure, here", "sure! here", "certainly", "the translated"
+        )):
+            cleaned = "\n".join(lines[1:]).strip()
+
+    # Strip accidental unclosed fence markers or trailing backticks
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:java|python|py|jav)?\s*", "", cleaned, flags=re.IGNORECASE).strip()
+    if cleaned.endswith("```"):
+        cleaned = cleaned[:-3].strip()
 
     return cleaned
 
@@ -362,6 +398,189 @@ def _build_safe_subprocess_env() -> dict[str, str]:
     return safe_env
 
 
+def detect_incomplete_output(code: str, language: SupportedLanguage) -> tuple[bool, str]:
+    """
+    Detect whether generated code was truncated prematurely (e.g., token exhaustion,
+    unclosed comment blocks, unbalanced braces, or unclosed string literals).
+    """
+    if not code or not code.strip():
+        return True, "Code output is completely empty."
+
+    stripped = code.strip()
+
+    # Detect unclosed C-style / Javadoc block comments (/* or /** without closing */)
+    comment_open = stripped.rfind("/*")
+    comment_close = stripped.rfind("*/")
+    if comment_open != -1 and (comment_close == -1 or comment_close < comment_open):
+        return True, "Unclosed block comment or Javadoc docstring (generation truncated mid-comment)."
+
+    # Detect unclosed Python triple quotes
+    if stripped.count('"""') % 2 != 0:
+        return True, 'Unclosed triple-quote docstring (""").'
+    if stripped.count("'''") % 2 != 0:
+        return True, "Unclosed triple-quote docstring (''')."
+
+    if language == "Java":
+        # Check brace balance using lexical scan
+        open_b = stripped.count("{")
+        close_b = stripped.count("}")
+        if open_b > close_b:
+            return True, f"Unclosed curly braces in Java declaration ({open_b} open vs {close_b} close)."
+        last_line = stripped.splitlines()[-1].strip() if stripped.splitlines() else ""
+        if last_line.endswith(("=", "+", "-", "*", "/", "(", ",", "->")):
+            return True, f"Code terminates abruptly on incomplete token: '{last_line[-1]}'."
+    elif language == "Python":
+        last_line = stripped.splitlines()[-1].strip() if stripped.splitlines() else ""
+        if last_line.endswith(("=", "+", "-", "*", "/", "(", ",", "->")):
+            return True, f"Python code terminates abruptly on incomplete token: '{last_line[-1]}'."
+        try:
+            ast.parse(stripped)
+        except SyntaxError as e:
+            msg_str = str(e).lower()
+            if any(term in msg_str for term in ("unexpected eof", "was never closed", "expected an indented block")):
+                return True, f"Python code truncated prematurely: {e.msg} at line {e.lineno}."
+
+    return False, "Complete"
+
+
+def analyze_language_boundaries(
+    source_code: str,
+    source_language: SupportedLanguage,
+    target_language: SupportedLanguage,
+) -> list[LanguageBoundaryWarning]:
+    """
+    Perform safe AST and lexical pre-flight analysis to detect language boundary constructs
+    and distinguish unsupported constructs from constructs with viable adaptation strategies.
+    """
+    warnings: list[LanguageBoundaryWarning] = []
+    if not source_code or not source_code.strip():
+        return warnings
+
+    if source_language == "Python" and target_language == "Java":
+        try:
+            tree = ast.parse(source_code)
+        except Exception:
+            return warnings
+
+        for node in ast.walk(tree):
+            # 1. Multiple Inheritance (Unsupported in Java)
+            if isinstance(node, ast.ClassDef):
+                if len(node.bases) > 1:
+                    warnings.append(
+                        LanguageBoundaryWarning(
+                            feature="Multiple Inheritance",
+                            classification="UNSUPPORTED",
+                            message=f"Class '{node.name}' declares multiple base classes ({len(node.bases)}).",
+                            detail="Java supports single class inheritance only. Secondary base classes must be refactored into interfaces with default methods or composed as member fields.",
+                            line_number=getattr(node, "lineno", None),
+                        )
+                    )
+
+            # 2. Dynamic Attribute Injection / Monkey-Patching (Unsupported in Java)
+            elif isinstance(node, ast.Call):
+                func_name = None
+                if isinstance(node.func, ast.Name):
+                    func_name = node.func.id
+                elif isinstance(node.func, ast.Attribute):
+                    func_name = node.func.attr
+
+                if func_name in ("setattr", "delattr"):
+                    warnings.append(
+                        LanguageBoundaryWarning(
+                            feature="Dynamic Attribute Injection",
+                            classification="UNSUPPORTED",
+                            message=f"Dynamic attribute mutation via '{func_name}()' detected.",
+                            detail="Statically compiled Java requires explicit field declarations; runtime attribute injection is unsupported without reflection or dynamic proxies.",
+                            line_number=getattr(node, "lineno", None),
+                        )
+                    )
+                elif func_name in ("eval", "exec"):
+                    warnings.append(
+                        LanguageBoundaryWarning(
+                            feature="Dynamic Code Execution",
+                            classification="UNSUPPORTED",
+                            message=f"Dynamic code evaluation via '{func_name}()' detected.",
+                            detail="Dynamic eval/exec execution cannot be directly mapped to compiled Java bytecode.",
+                            line_number=getattr(node, "lineno", None),
+                        )
+                    )
+
+            # 3. Negative Floor Division (Alternative Implementation Available)
+            elif isinstance(node, ast.FloorDiv):
+                warnings.append(
+                    LanguageBoundaryWarning(
+                        feature="Negative Floor Division",
+                        classification="ALTERNATIVE_AVAILABLE",
+                        message="Python floor division operator ('//') detected.",
+                        detail="Python '//' floors toward negative infinity (-7 // 2 == -4) while Java '/' truncates toward zero (-7 / 2 == -3). Use Math.floorDiv(a, b) in Java for negative operands.",
+                        line_number=getattr(node, "lineno", None),
+                    )
+                )
+
+            # 4. Negative Indexing / Slicing (Alternative Implementation Available)
+            elif isinstance(node, ast.Subscript):
+                is_neg = False
+                slice_node = node.slice
+                if isinstance(slice_node, ast.UnaryOp) and isinstance(slice_node.op, ast.USub):
+                    is_neg = True
+                elif isinstance(slice_node, ast.Slice):
+                    if (isinstance(slice_node.lower, ast.UnaryOp) and isinstance(slice_node.lower.op, ast.USub)) or \
+                       (isinstance(slice_node.upper, ast.UnaryOp) and isinstance(slice_node.upper.op, ast.USub)):
+                        is_neg = True
+                if is_neg:
+                    warnings.append(
+                        LanguageBoundaryWarning(
+                            feature="Negative Indexing",
+                            classification="ALTERNATIVE_AVAILABLE",
+                            message="Negative array/string index or slice detected.",
+                            detail="Java arrays and strings throw IndexOutOfBoundsException on negative indices. Use length - offset calculation.",
+                            line_number=getattr(node, "lineno", None),
+                        )
+                    )
+
+            # 5. For-Else / While-Else Loop (Alternative Implementation Available)
+            elif isinstance(node, (ast.For, ast.While)):
+                if node.orelse:
+                    warnings.append(
+                        LanguageBoundaryWarning(
+                            feature="For-Else Loop Construct",
+                            classification="ALTERNATIVE_AVAILABLE",
+                            message="Loop with 'else' clause detected.",
+                            detail="Java lacks native loop 'else' clauses. An explicit boolean flag or early return must be used.",
+                            line_number=getattr(node, "lineno", None),
+                        )
+                    )
+
+            # 6. Collections Defaultdict (Alternative Implementation Available)
+            elif isinstance(node, ast.Name) and node.id == "defaultdict":
+                warnings.append(
+                    LanguageBoundaryWarning(
+                        feature="collections.defaultdict",
+                        classification="ALTERNATIVE_AVAILABLE",
+                        message="Usage of 'defaultdict' detected.",
+                        detail="Java Map implementations do not auto-instantiate missing keys on access. Use Map.computeIfAbsent() instead.",
+                        line_number=getattr(node, "lineno", None),
+                    )
+                )
+
+    elif source_language == "Java" and target_language == "Python":
+        # Check for checked exceptions
+        for line_no, line in enumerate(source_code.splitlines(), start=1):
+            if re.search(r"\bthrows\s+[A-Za-z0-9_,\s]+", line):
+                warnings.append(
+                    LanguageBoundaryWarning(
+                        feature="Checked Exceptions",
+                        classification="ALTERNATIVE_AVAILABLE",
+                        message="Java checked exception declaration ('throws') detected.",
+                        detail="Python does not enforce checked exception declarations. All exceptions are raised and caught dynamically at runtime.",
+                        line_number=line_no,
+                    )
+                )
+                break
+
+    return warnings
+
+
 def validate_python_code(python_code: str) -> tuple[bool, str]:
     """
     Validate Python syntax safely using AST parsing and bytecode compilation
@@ -373,6 +592,10 @@ def validate_python_code(python_code: str) -> tuple[bool, str]:
     cleaned = sanitize_code_output(python_code)
     if not cleaned:
         return False, "Python code is empty."
+
+    is_inc, inc_msg = detect_incomplete_output(cleaned, "Python")
+    if is_inc:
+        return False, f"Incomplete Python code detected: {inc_msg}"
 
     if len(cleaned.splitlines()) > settings.max_input_lines:
         return False, f"Python code exceeds maximum allowed line count ({settings.max_input_lines})."
@@ -416,6 +639,10 @@ def validate_java_code(
 
     if auto_wrap_bare_methods:
         cleaned = normalize_java_compilation_unit(cleaned)
+
+    is_inc, inc_msg = detect_incomplete_output(cleaned, "Java")
+    if is_inc:
+        return False, f"Incomplete Java code detected: {inc_msg}"
 
     _, max_depth, _ = _scan_java_source(cleaned)
     if max_depth > MAX_NESTING_DEPTH:
@@ -486,6 +713,10 @@ class _BoundedTranslationCache:
         self._max_size = max_size
         self._store: OrderedDict[str, TranslationResult] = OrderedDict()
         self._lock = Lock()
+        self._hits: int = 0
+        self._misses: int = 0
+        self._evictions: int = 0
+        self._clears: int = 0
 
     @staticmethod
     def make_key(
@@ -505,7 +736,9 @@ class _BoundedTranslationCache:
     def get(self, key: str) -> TranslationResult | None:
         with self._lock:
             if key not in self._store:
+                self._misses += 1
                 return None
+            self._hits += 1
             self._store.move_to_end(key)
             cached = self._store[key]
             return TranslationResult(
@@ -522,6 +755,7 @@ class _BoundedTranslationCache:
                 cache_hit=True,
                 fallback_used=cached.fallback_used,
                 metrics_ms=dict(cached.metrics_ms),
+                boundary_warnings=list(cached.boundary_warnings),
             )
 
     def put(self, key: str, value: TranslationResult) -> None:
@@ -530,10 +764,23 @@ class _BoundedTranslationCache:
             self._store.move_to_end(key)
             while len(self._store) > self._max_size:
                 self._store.popitem(last=False)
+                self._evictions += 1
 
     def clear(self) -> None:
         with self._lock:
             self._store.clear()
+            self._clears += 1
+
+    def get_stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "hits": self._hits,
+                "misses": self._misses,
+                "size": len(self._store),
+                "max_size": self._max_size,
+                "evictions": self._evictions,
+                "clears": self._clears,
+            }
 
 
 class CodePalPipeline:
@@ -695,7 +942,13 @@ class CodePalPipeline:
                 validation_message=msg,
                 explanation_mode=effective_mode,
                 error_message=msg,
-                metrics_ms={"total_ms": 0.0},
+                metrics_ms={
+                    "cache_lookup_ms": 0.0,
+                    "translation_ms": None,
+                    "validation_ms": None,
+                    "explanation_ms": None,
+                    "total_ms": 0.0,
+                },
             )
 
         cleaned_input = (source_code or "").replace("\x00", "").strip()
@@ -710,8 +963,24 @@ class CodePalPipeline:
                 validation_message="Input code cannot be empty.",
                 explanation_mode=effective_mode,
                 error_message="Input code cannot be empty.",
-                metrics_ms={"total_ms": 0.0},
+                metrics_ms={
+                    "cache_lookup_ms": 0.0,
+                    "translation_ms": None,
+                    "validation_ms": None,
+                    "explanation_ms": None,
+                    "total_ms": 0.0,
+                },
+                boundary_warnings=[],
             )
+
+        boundary_warnings = [
+            w.to_dict()
+            for w in analyze_language_boundaries(
+                source_code=cleaned_input,
+                source_language=inferred_source,
+                target_language=target_language,
+            )
+        ]
 
         if len(cleaned_input) > self.config.max_input_chars:
             msg = f"Input code exceeds maximum length of {self.config.max_input_chars} characters."
@@ -725,7 +994,14 @@ class CodePalPipeline:
                 validation_message=msg,
                 explanation_mode=effective_mode,
                 error_message=msg,
-                metrics_ms={"total_ms": 0.0},
+                metrics_ms={
+                    "cache_lookup_ms": 0.0,
+                    "translation_ms": None,
+                    "validation_ms": None,
+                    "explanation_ms": None,
+                    "total_ms": 0.0,
+                },
+                boundary_warnings=boundary_warnings,
             )
 
         if validate_source:
@@ -750,6 +1026,7 @@ class CodePalPipeline:
                     explanation_mode=effective_mode,
                     error_message=err_text,
                     metrics_ms={"total_ms": round((time.perf_counter() - t_start) * 1000, 2)},
+                    boundary_warnings=boundary_warnings,
                 )
 
         cache_key = self.cache.make_key(
@@ -770,28 +1047,37 @@ class CodePalPipeline:
             explanation_mode="none",
         )
 
+        t_lookup_start = time.perf_counter()
         cached_entry = self.cache.get(cache_key) if self.config.enable_cache else None
+        lookup_ms = round((time.perf_counter() - t_lookup_start) * 1000, 2)
         if cached_entry is not None:
-            lookup_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            cached_entry.cache_hit = True
             cached_entry.metrics_ms = {
-                "translation_ms": 0.0,
-                "validation_ms": 0.0,
-                "explanation_ms": 0.0,
-                "total_ms": lookup_ms,
+                "cache_lookup_ms": lookup_ms,
+                "translation_ms": None,
+                "validation_ms": None,
+                "explanation_ms": None,
+                "total_ms": total_ms,
             }
             return cached_entry
 
+        t_base_lookup = time.perf_counter()
         cached_base = self.cache.get(base_cache_key) if self.config.enable_cache else None
+        lookup_ms = round(lookup_ms + (time.perf_counter() - t_base_lookup) * 1000, 2)
 
         with self._inference_semaphore:
             fallback_used = False
+            translation_ms: float | None = None
+            validation_ms: float | None = None
+
             if cached_base is not None and cached_base.validation_passed:
                 translated_code = cached_base.translated_code
                 is_valid = True
                 validation_msg = cached_base.validation_message
                 fallback_used = cached_base.fallback_used
-                translation_ms = 0.0
-                validation_ms = 0.0
+                translation_ms = None
+                validation_ms = None
             else:
                 t_trans_start = time.perf_counter()
                 raw_translated = self._invoke_translator(
@@ -827,7 +1113,8 @@ class CodePalPipeline:
                     fb_cleaned = sanitize_code_output(fb_raw)
                     if target_language == "Java":
                         fb_cleaned = normalize_java_compilation_unit(fb_cleaned)
-                    translation_ms += round((time.perf_counter() - t_fb_start) * 1000, 2)
+                    fb_duration = round((time.perf_counter() - t_fb_start) * 1000, 2)
+                    translation_ms = round((translation_ms or 0.0) + fb_duration, 2)
 
                     if target_language == "Java":
                         fb_ok, fb_msg = validate_java_code(
@@ -847,7 +1134,7 @@ class CodePalPipeline:
                 validation_ms = round((time.perf_counter() - t_val_start) * 1000, 2)
 
             explanation: str | None = None
-            explanation_ms = 0.0
+            explanation_ms: float | None = None
             if is_valid and effective_mode != "none":
                 t_exp_start = time.perf_counter()
                 explanation = self._invoke_explainer(
@@ -860,7 +1147,8 @@ class CodePalPipeline:
                 explanation_ms = round((time.perf_counter() - t_exp_start) * 1000, 2)
 
         total_ms = round((time.perf_counter() - t_start) * 1000, 2)
-        metrics = {
+        metrics: dict[str, float | None] = {
+            "cache_lookup_ms": lookup_ms,
             "translation_ms": translation_ms,
             "validation_ms": validation_ms,
             "explanation_ms": explanation_ms,
@@ -882,10 +1170,20 @@ class CodePalPipeline:
                 cache_hit=False,
                 fallback_used=fallback_used,
                 metrics_ms=metrics,
+                boundary_warnings=boundary_warnings,
             )
             if self.config.enable_cache:
                 self.cache.put(cache_key, result)
                 if effective_mode != "none":
+                    base_metrics: dict[str, float | None] = {
+                        "cache_lookup_ms": lookup_ms,
+                        "translation_ms": translation_ms,
+                        "validation_ms": validation_ms,
+                        "explanation_ms": None,
+                        "total_ms": round(
+                            lookup_ms + (translation_ms or 0.0) + (validation_ms or 0.0), 2
+                        ),
+                    }
                     base_res = TranslationResult(
                         status="success",
                         source_language=inferred_source,
@@ -899,7 +1197,8 @@ class CodePalPipeline:
                         error_message=None,
                         cache_hit=False,
                         fallback_used=fallback_used,
-                        metrics_ms=dict(metrics),
+                        metrics_ms=base_metrics,
+                        boundary_warnings=boundary_warnings,
                     )
                     self.cache.put(base_cache_key, base_res)
             return result
@@ -918,5 +1217,6 @@ class CodePalPipeline:
             cache_hit=False,
             fallback_used=fallback_used,
             metrics_ms=metrics,
+            boundary_warnings=boundary_warnings,
         )
 

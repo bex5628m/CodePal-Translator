@@ -146,6 +146,12 @@ class Settings:
         default_factory=lambda: _get_bool("CODEPAL_ENABLE_FALLBACK_TRANSLATOR", True)
     )
     cors_origins: list[str] = field(default_factory=_parse_cors_origins)
+    api_host: str = field(
+        default_factory=lambda: os.getenv("CODEPAL_API_HOST", "127.0.0.1").strip()
+    )
+    api_port: int = field(
+        default_factory=lambda: _get_int("CODEPAL_API_PORT", 8000, min_val=1)
+    )
 
 
 settings = Settings()
